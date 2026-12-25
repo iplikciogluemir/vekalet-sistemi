@@ -1,0 +1,412 @@
+<div class="page">
+  <!-- AUTH VIEW -->
+  @if (!currentUser()) {
+    <main class="auth-layout">
+      <section class="auth-hero">
+        <div class="brand-chip">
+          <span class="pulse"></span>
+          Java {{ welcome()?.javaVersion || '25 LTS' }} · Spring Boot 3 · Neo4j Graph · ELK Stack
+        </div>
+        <h1>Merkezi Vekalet Yönetimi Sistemi</h1>
+        <p class="hero-desc">
+          Kurumsal roller (<span class="mono">TEAM_LEAD</span>, <span class="mono">PO</span>,
+          <span class="mono">USER</span>) arasında süreli yetki devrini <strong>Neo4j Graph</strong>
+          ile yöneten, canlı Cypher sorgularıyla yetki doğrulayan ve tüm aksiyonları
+          <strong>ELK Stack</strong> üzerinde izleyen mühendislik platformu.
+        </p>
+
+        @if (welcome(); as w) {
+          <div class="welcome-banner">
+            <strong>İlk API Yanıtı (/api/welcome):</strong>
+            <span>"{{ w.message }}"</span>
+            <small class="mono">
+              Virtual Threads: {{ w.virtualThreadsEnabled ? 'AKTİF' : 'PASİF' }}
+            </small>
+          </div>
+        }
+
+        <div class="demo-box">
+          <h3>Hızlı Demo Hesapları (Şifre: <code class="mono">Demo1234!</code>)</h3>
+          <div class="demo-pills">
+            <button type="button" class="pill tl" (click)="fillDemo('tl')">
+              <strong>tl</strong><span>TEAM_LEAD · Vekalet Veren</span>
+            </button>
+            <button type="button" class="pill po" (click)="fillDemo('po')">
+              <strong>po</strong><span>PO · Vekalet Alan</span>
+            </button>
+            <button type="button" class="pill usr" (click)="fillDemo('user')">
+              <strong>user</strong><span>USER · Kısıt Testi</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="auth-card">
+        <div class="tabs">
+          <button
+            type="button"
+            [class.active]="authTab() === 'login'"
+            (click)="authTab.set('login')">
+            Giriş Yap
+          </button>
+          <button
+            type="button"
+            [class.active]="authTab() === 'register'"
+            (click)="authTab.set('register')">
+            Yeni Kayıt (H2 + Neo4j)
+          </button>
+        </div>
+
+        @if (feedback(); as fb) {
+          <div class="toast" [class.error]="fb.type === 'error'" [class.success]="fb.type === 'success'">
+            {{ fb.message }}
+          </div>
+        }
+
+        @if (authTab() === 'login') {
+          <form (ngSubmit)="submitLogin()" class="form-stack">
+            <label>
+              Kullanıcı Adı
+              <input name="username" [(ngModel)]="loginForm.username" required placeholder="tl" />
+            </label>
+            <label>
+              Şifre
+              <input name="password" type="password" [(ngModel)]="loginForm.password" required placeholder="Demo1234!" />
+            </label>
+            <button type="submit" class="btn-primary" [disabled]="busy()">
+              {{ busy() ? 'Doğrulanıyor...' : 'JWT ile Giriş Yap' }}
+            </button>
+          </form>
+        } @else {
+          <form (ngSubmit)="submitRegister()" class="form-stack">
+            <div class="two-col">
+              <label>
+                Ad
+                <input name="firstName" [(ngModel)]="registerForm.firstName" required placeholder="Deniz" />
+              </label>
+              <label>
+                Soyad
+                <input name="lastName" [(ngModel)]="registerForm.lastName" required placeholder="Kaya" />
+              </label>
+            </div>
+            <label>
+              Kullanıcı Adı
+              <input name="regUsername" [(ngModel)]="registerForm.username" required placeholder="po_deniz" />
+            </label>
+            <label>
+              E-posta
+              <input name="email" type="email" [(ngModel)]="registerForm.email" required placeholder="deniz@firma.com" />
+            </label>
+            <div class="two-col">
+              <label>
+                Rol
+                <select name="role" [(ngModel)]="registerForm.role">
+                  <option value="TEAM_LEAD">TEAM_LEAD</option>
+                  <option value="PO">PO</option>
+                  <option value="USER">USER</option>
+                </select>
+              </label>
+              <label>
+                Şifre (min 6)
+                <input name="regPassword" type="password" [(ngModel)]="registerForm.password" required minlength="6" />
+              </label>
+            </div>
+            <button type="submit" class="btn-primary" [disabled]="busy()">
+              {{ busy() ? 'Oluşturuluyor...' : 'H2 + Neo4j Person Olarak Kaydet' }}
+            </button>
+          </form>
+        }
+      </section>
+    </main>
+  } @else {
+    <!-- DASHBOARD VIEW -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="logo-dot"></span>
+        <div>
+          <div class="topbar-title">Merkezi Vekalet Yönetimi</div>
+          <div class="topbar-sub mono">
+            Neo4j {{ graph()?.neo4jConnected ? 'BAĞLI' : 'BAĞLANTI BEKLİYOR' }} · Java {{ welcome()?.javaVersion || '25' }}
+          </div>
+        </div>
+      </div>
+
+      <nav class="ext-links">
+        <a href="http://localhost:8080/swagger-ui.html" target="_blank" rel="noreferrer">Swagger UI</a>
+        <a href="http://localhost:8080/h2-console" target="_blank" rel="noreferrer">H2 Console</a>
+        <a href="http://localhost:7474" target="_blank" rel="noreferrer">Neo4j Browser</a>
+        <a href="http://localhost:5601/app/dashboards#/view/vekalet-takip" target="_blank" rel="noreferrer">Kibana Paneli</a>
+      </nav>
+
+      <div class="topbar-right">
+        <div class="user-badge">
+          <span class="role-tag" [class]="currentUser()!.role.toLowerCase()">
+            {{ currentUser()!.role }}
+          </span>
+          <strong>{{ currentUser()!.fullName }}</strong>
+          <small class="mono">#{{ currentUser()!.id }}</small>
+        </div>
+        <button type="button" class="btn-ghost" (click)="refreshDashboard()" [disabled]="busy()">Yenile</button>
+        <button type="button" class="btn-ghost danger" (click)="logout()">Çıkış</button>
+      </div>
+    </header>
+
+    <main class="dash-container">
+      @if (feedback(); as fb) {
+        <div class="toast" [class.error]="fb.type === 'error'" [class.success]="fb.type === 'success'">
+          {{ fb.message }}
+        </div>
+      }
+
+      <!-- KPI ROW -->
+      <section class="kpi-grid">
+        <article class="kpi-card">
+          <span>Aktif Vekaletler</span>
+          <strong class="emerald">{{ activeDelegationCount() }}</strong>
+          <small>Neo4j üzerinde şu an geçerli</small>
+        </article>
+        <article class="kpi-card">
+          <span>Toplam Kullanıcı (H2)</span>
+          <strong>{{ users().length }}</strong>
+          <small>BCrypt + Role ilişkili</small>
+        </article>
+        <article class="kpi-card">
+          <span>Graph Yapısı (Neo4j)</span>
+          <strong class="indigo">{{ graph()?.nodes?.length || 0 }} / {{ graph()?.edges?.length || 0 }}</strong>
+          <small>Person Düğümü / Vekalet Bağı</small>
+        </article>
+        <article class="kpi-card">
+          <span>ELK Denetim Olayları</span>
+          <strong class="sky">{{ auditEvents().length }}</strong>
+          <small>Logstash JSON akışı</small>
+        </article>
+      </section>
+
+      <!-- INTERACTIVE GRAPH -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Neo4j Yetki ve Vekalet Grafiği</h2>
+            <p>H2 kullanıcı ID'leriyle senkronize <code class="mono">(:Person)-[:DELEGATED_TO]-&gt;(:Person)</code> ağı</p>
+          </div>
+          <span class="status-chip" [class.ok]="graph()?.neo4jConnected">
+            {{ graph()?.neo4jConnected ? 'Neo4j Canlı' : 'Bağlı Değil' }}
+          </span>
+        </div>
+        <app-graph-view [snapshot]="graph()" />
+      </section>
+
+      <!-- TWO COLUMN ACTIONS -->
+      <section class="main-grid">
+        <!-- GRANT DELEGATION -->
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>Vekalet Ver (TEAM_LEAD → PO)</h2>
+              <p>Kısıt: Yalnızca <strong>TEAM_LEAD</strong> rolü, <strong>PO</strong> rolüne süreli vekalet verebilir.</p>
+            </div>
+          </div>
+
+          <form (ngSubmit)="submitDelegation()" class="form-stack">
+            <label>
+              Vekalet Verilecek Kullanıcı
+              <select name="toUserId" [(ngModel)]="delegationForm.toUserId" required>
+                @for (u of users(); track u.id) {
+                  <option [ngValue]="u.id">
+                    #{{ u.id }} · {{ u.fullName }} ({{ u.username }}) — [{{ u.role }}]
+                  </option>
+                }
+              </select>
+            </label>
+
+            <div class="two-col">
+              <label>
+                Başlangıç Tarihi
+                <input name="startDate" type="datetime-local" [(ngModel)]="delegationForm.startDate" required />
+              </label>
+              <label>
+                Bitiş Tarihi
+                <input name="endDate" type="datetime-local" [(ngModel)]="delegationForm.endDate" required />
+              </label>
+            </div>
+
+            <label>
+              Vekalet Sebebi
+              <input name="reason" [(ngModel)]="delegationForm.reason" placeholder="İzin / sprint onayı" />
+            </label>
+
+            <button type="submit" class="btn-primary" [disabled]="busy()">
+              Neo4j'de Vekalet Oluştur
+            </button>
+            @if (!isTeamLead()) {
+              <small class="hint">
+                Not: Mevcut rolünüz <strong class="mono">{{ currentUser()!.role }}</strong>. Gönderirseniz
+                backend kısıtı reddedip ELK'ye <code class="mono">DELEGATION_REJECTED</code> kaydı atar.
+              </small>
+            }
+          </form>
+        </article>
+
+        <!-- DYNAMIC AUTHORITY CHECK + PROTECTED ACTION -->
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>Dinamik Yetki Kontrolü (Cypher)</h2>
+              <p>"X kişisinin şu an tarih aralığında aktif bir vekaleti var mı?"</p>
+            </div>
+          </div>
+
+          <div class="form-stack">
+            <div class="two-col">
+              <label>
+                Sorgulanacak Kişi
+                <select name="checkUser" [(ngModel)]="checkForm.userId">
+                  @for (u of users(); track u.id) {
+                    <option [ngValue]="u.id">
+                      #{{ u.id }} · {{ u.fullName }} [{{ u.role }}]
+                    </option>
+                  }
+                </select>
+              </label>
+              <label>
+                Referans Zaman (Opsiyonel)
+                <input name="checkAt" type="datetime-local" [(ngModel)]="checkForm.at" />
+              </label>
+            </div>
+            <button type="button" class="btn-secondary" (click)="runAuthorityCheck()" [disabled]="busy()">
+              Neo4j Cypher ile Yetki Sorgula
+            </button>
+          </div>
+
+          @if (authorityResult(); as res) {
+            <div class="result-box" [class.authorized]="res.hasTeamLeadAuthority">
+              <div class="result-head">
+                <strong>{{ res.fullName }} ({{ res.role }})</strong>
+                <span class="badge" [class.active]="res.hasTeamLeadAuthority" [class.revoked]="!res.hasTeamLeadAuthority">
+                  {{ res.hasActiveDelegation ? 'AKTİF VEKALET VAR' : (res.hasTeamLeadAuthority ? 'ASLİ TEAM_LEAD' : 'AKTİF VEKALET YOK') }}
+                </span>
+              </div>
+              <div class="result-meta mono">
+                Kaynak: {{ res.authoritySource }} · Kontrol: {{ res.checkedAt | date:'dd.MM.yyyy HH:mm:ss' }}
+              </div>
+              @if (res.authorityChains.length > 0) {
+                <div class="chain-list">
+                  <small>Yetki Zinciri (Neo4j Path):</small>
+                  @for (chain of res.authorityChains; track $index) {
+                    <div class="chain mono">{{ chain.join(' → ') }}</div>
+                  }
+                </div>
+              }
+            </div>
+          }
+
+          <div class="divider"></div>
+
+          <div class="protected-box">
+            <h3>Korumalı İşlem Simülasyonu</h3>
+            <p>Mevcut oturumdaki kullanıcı (<strong>{{ currentUser()!.username }}</strong>) için canlı vekalet doğrulamasıyla kritik işlem onayı test eder.</p>
+            <div class="two-col">
+              <input [(ngModel)]="protectedActionForm.actionName" placeholder="İşlem Adı" />
+              <input [(ngModel)]="protectedActionForm.targetResource" placeholder="Hedef Kaynak" />
+            </div>
+            <button type="button" class="btn-emerald" (click)="runProtectedAction()" [disabled]="busy()">
+              Korumalı İşlemi Çalıştır
+            </button>
+
+            @if (protectedResult(); as pr) {
+              <div class="result-box authorized">
+                <strong>ONAYLANDI ({{ pr.authoritySource }})</strong>
+                <p>{{ pr.message }}</p>
+              </div>
+            }
+          </div>
+        </article>
+      </section>
+
+      <!-- DELEGATIONS TABLE -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Vekalet Kayıtları (Neo4j DELEGATED_TO)</h2>
+            <p>Tüm süreli vekalet ilişkileri ve anlık geçerlilik durumları</p>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Vekalet Veren</th>
+                <th>Vekalet Alan</th>
+                <th>Başlangıç</th>
+                <th>Bitiş</th>
+                <th>Sebep</th>
+                <th>Durum</th>
+                <th>İşlem</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (d of delegations(); track d.delegationId) {
+                <tr>
+                  <td>
+                    <strong>{{ d.fromFullName }}</strong>
+                    <small class="mono block">{{ d.fromUsername }} ({{ d.fromRole }})</small>
+                  </td>
+                  <td>
+                    <strong>{{ d.toFullName }}</strong>
+                    <small class="mono block">{{ d.toUsername }} ({{ d.toRole }})</small>
+                  </td>
+                  <td class="mono">{{ d.startDate | date:'dd.MM.yyyy HH:mm' }}</td>
+                  <td class="mono">{{ d.endDate | date:'dd.MM.yyyy HH:mm' }}</td>
+                  <td>{{ d.reason }}</td>
+                  <td>
+                    <span class="badge" [class]="d.effectiveStatus.toLowerCase()">
+                      {{ d.effectiveStatus }}
+                    </span>
+                  </td>
+                  <td>
+                    @if (isTeamLead() && d.storedStatus === 'ACTIVE') {
+                      <button type="button" class="btn-mini" (click)="revoke(d.delegationId)">İptal Et</button>
+                    } @else {
+                      <span class="muted">—</span>
+                    }
+                  </td>
+                </tr>
+              } @empty {
+                <tr>
+                  <td colspan="7" class="empty-row">Henüz vekalet kaydı bulunmuyor.</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- LIVE ELK AUDIT STREAM -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Canlı ELK Denetim Akışı (Logback → Logstash → Kibana)</h2>
+            <p>Sistemde gerçekleşen her olay yapılandırılmış JSON olarak Logstash TCP :5050 portuna iletilir.</p>
+          </div>
+        </div>
+        <div class="audit-list">
+          @for (ev of auditEvents(); track ev.id) {
+            <div class="audit-row">
+              <span class="mono audit-time">{{ ev.timestamp | date:'HH:mm:ss' }}</span>
+              <span class="badge event">{{ ev.eventType }}</span>
+              <span class="badge" [class.active]="ev.outcome === 'SUCCESS' || ev.outcome === 'AUTHORIZED' || ev.outcome === 'APPROVED'"
+                    [class.revoked]="ev.outcome === 'DENIED' || ev.outcome === 'FAILURE'">
+                {{ ev.outcome }}
+              </span>
+              <span class="mono actor">{{ ev.actorUsername }}</span>
+              <span class="audit-summary">{{ ev.summary }}</span>
+            </div>
+          } @empty {
+            <div class="empty-row">Henüz denetim kaydı yok.</div>
+          }
+        </div>
+      </section>
+    </main>
+  }
+</div>

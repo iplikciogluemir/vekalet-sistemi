@@ -1,0 +1,299 @@
+package com.vekalet.delegation;
+
+import com.vekalet.delegation.DelegationDtos.DelegationView;
+import com.vekalet.delegation.DelegationDtos.GraphNode;
+import org.springframework.context.annotation.Profile;
+import org.springframework.data.neo4j.core.Neo4jClient;
+import org.springframework.stereotype.Repository;
+
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+@Repository
+@Profile("!test")
+public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
+
+    private static final DateTimeFormatter ISO = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
+
+    private final Neo4jClient neo4jClient;
+
+    public Neo4jDelegationGraphGateway(Neo4jClient neo4jClient) {
+        this.neo4jClient = neo4jClient;
+    }
+
+    @Override
+    public void upsertPerson(Long userId, String username, String fullName, String role) {
+        String cypher = """
+                MERGE (p:Person {userId: $userId})
+                SET p.username = $username,
+                    p.fullName = $fullName,
+                    p.role = $role
+                RETURN p.userId AS userId
+                """;
+        neo4jClient.query(cypher)
+                .bindAll(Map.of(
+                        "userId", userId,
+                        "username", username,
+                        "fullName", fullName,
+                        "role", role
+                ))
+                .fetch()
+                .one();
+    }
+
+    @Override
+    public DelegationView createDelegation(
+            String delegationId,
+            GraphNode from,
+            GraphNode to,
+            LocalDateTime startDate,
+            LocalDateTime endDate,
+            String reason,
+            LocalDateTime createdAt
+    ) {
+        String cypher = """
+                MERGE (from:Person {userId: $fromUserId})
+                SET from.username = $fromUsername,
+                    from.fullName = $fromFullName,
+                    from.role = $fromRole
+                MERGE (to:Person {userId: $toUserId})
+                SET to.username = $toUsername,
+                    to.fullName = $toFullName,
+                    to.role = $toRole
+                CREATE (from)-[d:DELEGATED_TO {
+                    delegationId: $delegationId,
+                    startDate: localdatetime($startDate),
+                    endDate: localdatetime($endDate),
+                    reason: $reason,
+                    status: 'ACTIVE',
+                    createdAt: localdatetime($createdAt)
+                }]->(to)
+                RETURN d.delegationId AS delegationId,
+                       from.userId AS fromUserId,
+                       from.username AS fromUsername,
+                       from.fullName AS fromFullName,
+                       from.role AS fromRole,
+                       to.userId AS toUserId,
+                       to.username AS toUsername,
+                       to.fullName AS toFullName,
+                       to.role AS toRole,
+                       toString(d.startDate) AS startDate,
+                       toString(d.endDate) AS endDate,
+                       d.reason AS reason,
+                       d.status AS status,
+                       toString(d.createdAt) AS createdAt
+                """;
+
+        return neo4jClient.query(cypher)
+                .bindAll(Map.ofEntries(
+                        Map.entry("delegationId", delegationId),
+                        Map.entry("fromUserId", from.userId()),
+                        Map.entry("fromUsername", from.username()),
+                        Map.entry("fromFullName", from.fullName()),
+                        Map.entry("fromRole", from.role()),
+                        Map.entry("toUserId", to.userId()),
+                        Map.entry("toUsername", to.username()),
+                        Map.entry("toFullName", to.fullName()),
+                        Map.entry("toRole", to.role()),
+                        Map.entry("startDate", ISO.format(startDate)),
+                        Map.entry("endDate", ISO.format(endDate)),
+                        Map.entry("reason", reason == null ? "" : reason),
+                        Map.entry("createdAt", ISO.format(createdAt))
+                ))
+                .fetchAs(DelegationView.class)
+                .mappedBy((_, record) -> mapDelegation(record, LocalDateTime.now()))
+                .one()
+                .orElseThrow(() -> new IllegalStateException("Neo4j vekalet iliskisi olusturulamadi."));
+    }
+
+    @Override
+    public Optional<DelegationView> revokeDelegation(String delegationId, LocalDateTime revokedAt) {
+        String cypher = """
+                MATCH (from:Person)-[d:DELEGATED_TO {delegationId: $delegationId}]->(to:Person)
+                SET d.status = 'REVOKED',
+                    d.revokedAt = localdatetime($revokedAt)
+                RETURN d.delegationId AS delegationId,
+                       from.userId AS fromUserId,
+                       from.username AS fromUsername,
+                       from.fullName AS fromFullName,
+                       from.role AS fromRole,
+                       to.userId AS toUserId,
+                       to.username AS toUsername,
+                       to.fullName AS toFullName,
+                       to.role AS toRole,
+                       toString(d.startDate) AS startDate,
+                       toString(d.endDate) AS endDate,
+                       d.reason AS reason,
+                       d.status AS status,
+                       toString(d.createdAt) AS createdAt
+                """;
+
+        return neo4jClient.query(cypher)
+                .bindAll(Map.of(
+                        "delegationId", delegationId,
+                        "revokedAt", ISO.format(revokedAt)
+                ))
+                .fetchAs(DelegationView.class)
+                .mappedBy((_, record) -> mapDelegation(record, revokedAt))
+                .one();
+    }
+
+    @Override
+    public List<DelegationView> findActiveDelegationsForUser(Long userId, LocalDateTime at) {
+        String cypher = """
+                MATCH (from:Person)-[d:DELEGATED_TO]->(to:Person {userId: $userId})
+                WHERE d.status = 'ACTIVE'
+                  AND d.startDate <= localdatetime($now)
+                  AND d.endDate >= localdatetime($now)
+                RETURN d.delegationId AS delegationId,
+                       from.userId AS fromUserId,
+                       from.username AS fromUsername,
+                       from.fullName AS fromFullName,
+                       from.role AS fromRole,
+                       to.userId AS toUserId,
+                       to.username AS toUsername,
+                       to.fullName AS toFullName,
+                       to.role AS toRole,
+                       toString(d.startDate) AS startDate,
+                       toString(d.endDate) AS endDate,
+                       d.reason AS reason,
+                       d.status AS status,
+                       toString(d.createdAt) AS createdAt
+                ORDER BY d.endDate ASC
+                """;
+
+        return neo4jClient.query(cypher)
+                .bindAll(Map.of(
+                        "userId", userId,
+                        "now", ISO.format(at)
+                ))
+                .fetchAs(DelegationView.class)
+                .mappedBy((_, record) -> mapDelegation(record, at))
+                .all()
+                .stream()
+                .toList();
+    }
+
+    @Override
+    public List<List<String>> findActiveAuthorityChains(Long userId, LocalDateTime at) {
+        String cypher = """
+                MATCH path = (origin:Person)-[rels:DELEGATED_TO*1..5]->(target:Person {userId: $userId})
+                WHERE ALL(r IN rels WHERE r.status = 'ACTIVE'
+                                      AND r.startDate <= localdatetime($now)
+                                      AND r.endDate >= localdatetime($now))
+                RETURN [n IN nodes(path) | n.username + ' (' + n.role + ')'] AS chain
+                ORDER BY length(path) ASC
+                """;
+
+        return neo4jClient.query(cypher)
+                .bindAll(Map.of(
+                        "userId", userId,
+                        "now", ISO.format(at)
+                ))
+                .fetch()
+                .all()
+                .stream()
+                .map(row -> {
+                    Object raw = row.get("chain");
+                    if (raw instanceof List<?> list) {
+                        return list.stream().map(Object::toString).toList();
+                    }
+                    return List.<String>of();
+                })
+                .filter(chain -> !chain.isEmpty())
+                .toList();
+    }
+
+    @Override
+    public List<DelegationView> findAllDelegations(LocalDateTime referenceTime) {
+        String cypher = """
+                MATCH (from:Person)-[d:DELEGATED_TO]->(to:Person)
+                RETURN d.delegationId AS delegationId,
+                       from.userId AS fromUserId,
+                       from.username AS fromUsername,
+                       from.fullName AS fromFullName,
+                       from.role AS fromRole,
+                       to.userId AS toUserId,
+                       to.username AS toUsername,
+                       to.fullName AS toFullName,
+                       to.role AS toRole,
+                       toString(d.startDate) AS startDate,
+                       toString(d.endDate) AS endDate,
+                       d.reason AS reason,
+                       d.status AS status,
+                       toString(d.createdAt) AS createdAt
+                ORDER BY d.createdAt DESC
+                """;
+
+        return neo4jClient.query(cypher)
+                .fetchAs(DelegationView.class)
+                .mappedBy((_, record) -> mapDelegation(record, referenceTime))
+                .all()
+                .stream()
+                .toList();
+    }
+
+    @Override
+    public List<GraphNode> findAllPersons() {
+        String cypher = """
+                MATCH (p:Person)
+                RETURN p.userId AS userId,
+                       p.username AS username,
+                       p.fullName AS fullName,
+                       p.role AS role
+                ORDER BY p.userId ASC
+                """;
+
+        return neo4jClient.query(cypher)
+                .fetchAs(GraphNode.class)
+                .mappedBy((_, record) -> new GraphNode(
+                        record.get("userId").asLong(),
+                        record.get("username").asString(""),
+                        record.get("fullName").asString(""),
+                        record.get("role").asString("")
+                ))
+                .all()
+                .stream()
+                .toList();
+    }
+
+    @Override
+    public boolean isHealthy() {
+        try {
+            return neo4jClient.query("RETURN 1 AS ok")
+                    .fetch()
+                    .one()
+                    .isPresent();
+        } catch (Exception _) {
+            return false;
+        }
+    }
+
+    private DelegationView mapDelegation(org.neo4j.driver.Record record, LocalDateTime referenceTime) {
+        LocalDateTime start = LocalDateTime.parse(record.get("startDate").asString());
+        LocalDateTime end = LocalDateTime.parse(record.get("endDate").asString());
+        LocalDateTime created = LocalDateTime.parse(record.get("createdAt").asString());
+        String storedStatus = record.get("status").asString("ACTIVE");
+
+        return new DelegationView(
+                record.get("delegationId").asString(),
+                record.get("fromUserId").asLong(),
+                record.get("fromUsername").asString(""),
+                record.get("fromFullName").asString(""),
+                record.get("fromRole").asString(""),
+                record.get("toUserId").asLong(),
+                record.get("toUsername").asString(""),
+                record.get("toFullName").asString(""),
+                record.get("toRole").asString(""),
+                start,
+                end,
+                record.get("reason").asString(""),
+                storedStatus,
+                DelegationView.computeEffectiveStatus(storedStatus, start, end, referenceTime),
+                created
+        );
+    }
+}

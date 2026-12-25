@@ -1,0 +1,28 @@
+{
+  "index_patterns": ["vekalet-logs-*"],
+  "priority": 200,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0
+    },
+    "mappings": {
+      "properties": {
+        "@timestamp": { "type": "date" },
+        "eventTimestamp": { "type": "date" },
+        "auditId": { "type": "keyword" },
+        "service": { "type": "keyword" },
+        "runtime": { "type": "keyword" },
+        "level": { "type": "keyword" },
+        "logger_name": { "type": "keyword" },
+        "eventType": { "type": "keyword" },
+        "outcome": { "type": "keyword" },
+        "actor": { "type": "keyword" },
+        "target": { "type": "keyword" },
+        "summary": { "type": "text", "fields": { "keyword": { "type": "keyword", "ignore_above": 256 } } },
+        "message": { "type": "text" },
+        "details": { "type": "object", "dynamic": true }
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+package com.vekalet.audit;
+
+public enum AuditEventType {
+    USER_REGISTERED,
+    USER_LOGIN,
+    DELEGATION_GRANTED,
+    DELEGATION_REJECTED,
+    DELEGATION_REVOKED,
+    AUTHORITY_CHECKED,
+    PROTECTED_ACTION_EXECUTED
+}
