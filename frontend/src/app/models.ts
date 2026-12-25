@@ -1,4 +1,4 @@
-export type RoleName = 'TEAM_LEAD' | 'PO' | 'USER';
+export type RoleName = 'ADMIN' | 'TEAM_LEAD' | 'PO' | 'USER';
 
 export interface WelcomeInfo {
   message: string;
@@ -17,6 +17,8 @@ export interface UserSummary {
   email: string;
   role: RoleName;
   roleDisplayName: string;
+  enabled: boolean;
+  authzVersion: number;
   createdAt: string;
 }
 
@@ -32,7 +34,6 @@ export interface RegisterRequest {
   lastName: string;
   email: string;
   password: string;
-  role: RoleName;
 }
 
 export interface LoginRequest {

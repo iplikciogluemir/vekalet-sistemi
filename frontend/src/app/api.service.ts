@@ -115,4 +115,36 @@ export class ApiService {
       params: new HttpParams().set('limit', String(limit)),
     });
   }
+
+  adminChangeRole(token: string, userId: number, role: string, reason: string): Observable<UserSummary> {
+    return this.http.patch<UserSummary>(
+      `${this.base}/admin/users/${userId}/role`,
+      { role, reason },
+      { headers: this.authHeaders(token) }
+    );
+  }
+
+  adminChangeStatus(token: string, userId: number, enabled: boolean, reason: string): Observable<UserSummary> {
+    return this.http.patch<UserSummary>(
+      `${this.base}/admin/users/${userId}/status`,
+      { enabled, reason },
+      { headers: this.authHeaders(token) }
+    );
+  }
+
+  adminForceLogout(token: string, userId: number): Observable<UserSummary> {
+    return this.http.post<UserSummary>(
+      `${this.base}/admin/users/${userId}/force-logout`,
+      {},
+      { headers: this.authHeaders(token) }
+    );
+  }
+
+  adminReconcileGraph(token: string): Observable<Record<string, number>> {
+    return this.http.post<Record<string, number>>(
+      `${this.base}/admin/graph/reconcile`,
+      {},
+      { headers: this.authHeaders(token) }
+    );
+  }
 }

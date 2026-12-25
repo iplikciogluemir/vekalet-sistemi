@@ -19,6 +19,7 @@ import java.util.UUID;
 public class JwtService {
 
     public static final String ISSUER = "vekalet-sistemi";
+    public static final String AUDIENCE = "vekalet-api";
 
     private final JwtEncoder jwtEncoder;
     private final Clock clock;
@@ -39,13 +40,12 @@ public class JwtService {
         JwtClaimsSet claims = JwtClaimsSet.builder()
                 .id(UUID.randomUUID().toString())
                 .issuer(ISSUER)
+                .audience(List.of(AUDIENCE))
                 .issuedAt(now)
                 .expiresAt(now.plus(expirationMinutes, ChronoUnit.MINUTES))
                 .subject(user.getUsername())
                 .claim("uid", user.getId())
-                .claim("fullName", user.getFullName())
-                .claim("role", user.getRole().getName().name())
-                .claim("roles", List.of(user.getRole().getName().name()))
+                .claim("ver", user.getAuthzVersion())
                 .build();
 
         var header = JwsHeader.with(MacAlgorithm.HS256).build();

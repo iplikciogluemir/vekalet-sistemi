@@ -79,6 +79,17 @@
   gap: 10px;
 }
 
+.demo-pills.demo-4 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.admin-role-form {
+  display: grid;
+  grid-template-columns: 1.2fr 0.9fr 1.4fr auto;
+  gap: 10px;
+  align-items: center;
+}
+
 .pill {
   text-align: left;
   background: var(--bg-card);
@@ -224,6 +235,7 @@
   border-radius: 6px;
 }
 
+.role-tag.admin { background: rgba(245, 158, 11, 0.25); color: #fde68a; }
 .role-tag.team_lead { background: rgba(99, 102, 241, 0.25); color: #c7d2fe; }
 .role-tag.po { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
 .role-tag.user { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; }

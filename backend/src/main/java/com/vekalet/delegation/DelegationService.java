@@ -10,182 +10,206 @@ import com.vekalet.delegation.DelegationDtos.GraphNode;
 import com.vekalet.delegation.DelegationDtos.GraphSnapshot;
 import com.vekalet.delegation.DelegationDtos.ProtectedActionRequest;
 import com.vekalet.delegation.DelegationDtos.ProtectedActionResponse;
+import com.vekalet.delegation.store.DelegationEntity;
+import com.vekalet.delegation.store.DelegationJpaRepository;
+import com.vekalet.outbox.OutboxProcessor;
+import com.vekalet.outbox.OutboxService;
 import com.vekalet.user.RoleName;
 import com.vekalet.user.UserEntity;
 import com.vekalet.user.UserRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
 public class DelegationService {
 
+    private static final DateTimeFormatter ISO = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
+
     private final UserRepository userRepository;
+    private final DelegationJpaRepository delegationJpaRepository;
     private final DelegationGraphGateway graphGateway;
+    private final OutboxService outboxService;
+    private final OutboxProcessor outboxProcessor;
     private final AuditService auditService;
     private final Clock clock;
     private final long maxDurationDays;
-    private final ConcurrentHashMap<String, Object> pairLocks = new ConcurrentHashMap<>();
 
     public DelegationService(
             UserRepository userRepository,
+            DelegationJpaRepository delegationJpaRepository,
             DelegationGraphGateway graphGateway,
+            OutboxService outboxService,
+            OutboxProcessor outboxProcessor,
             AuditService auditService,
             Clock clock,
             @Value("${app.delegation.max-duration-days:90}") long maxDurationDays
     ) {
         this.userRepository = userRepository;
+        this.delegationJpaRepository = delegationJpaRepository;
         this.graphGateway = graphGateway;
+        this.outboxService = outboxService;
+        this.outboxProcessor = outboxProcessor;
         this.auditService = auditService;
         this.clock = clock;
         this.maxDurationDays = maxDurationDays;
     }
 
+    /**
+     * Authoritative creation inside a single relational DB transaction with a DB-level
+     * PESSIMISTIC_WRITE lock on the grantor row so concurrent requests across multiple
+     * JVM instances cannot commit overlapping delegations. Neo4j is updated via the
+     * transactional outbox pattern.
+     */
+    @Transactional
     public DelegationView grantDelegation(String actorUsername, CreateDelegationRequest request) {
-        UserEntity grantor = findUserByUsername(actorUsername);
+        UserEntity grantorRef = findUserByUsername(actorUsername);
+        // Cross-instance DB row lock serializing concurrent delegation writes for this grantor
+        UserEntity grantor = userRepository.findByIdForUpdate(grantorRef.getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Oturum kullanicisi bulunamadi."));
+
         UserEntity delegate = userRepository.findById(request.toUserId())
+                .filter(UserEntity::isEnabled)
                 .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND, "Vekalet verilecek kullanici bulunamadi."));
+                        HttpStatus.NOT_FOUND, "Vekalet verilecek aktif kullanici bulunamadi."));
 
-        String lockKey = grantor.getId() + "->" + delegate.getId();
-        Object pairLock = pairLocks.computeIfAbsent(lockKey, _ -> new Object());
+        boolean createsCycle = delegationJpaRepository.existsActiveDirectEdge(delegate.getId(), grantor.getId());
+        boolean hasOverlap = request.endDate().isAfter(request.startDate())
+                && delegationJpaRepository.existsActiveOverlap(
+                grantor.getId(), delegate.getId(), request.startDate(), request.endDate());
 
-        synchronized (pairLock) {
-            boolean createsCycle = false;
-            boolean hasOverlap = false;
-            if (grantor.getRole().getName() == RoleName.TEAM_LEAD
-                    && delegate.getRole().getName() == RoleName.PO
-                    && !grantor.getId().equals(delegate.getId())
-                    && request.endDate().isAfter(request.startDate())) {
-                try {
-                    createsCycle = graphGateway.wouldCreateCycle(grantor.getId(), delegate.getId());
-                    hasOverlap = graphGateway.hasActiveOverlappingDelegation(
-                            grantor.getId(), delegate.getId(), request.startDate(), request.endDate());
-                } catch (Exception ex) {
-                    throw new IllegalStateException("Neo4j dogrulamasi yapilamadi: " + ex.getMessage(), ex);
-                }
+        DelegationRuleResult ruleResult = DelegationRuleResult.validateGrant(
+                grantor.getId(),
+                grantor.getRole().getName(),
+                delegate.getId(),
+                delegate.getRole().getName(),
+                request.startDate(),
+                request.endDate(),
+                maxDurationDays,
+                createsCycle,
+                hasOverlap
+        );
+
+        return switch (ruleResult) {
+            case DelegationRuleResult.Denied(var code, var message) -> {
+                auditService.record(
+                        AuditEventType.DELEGATION_REJECTED,
+                        "DENIED",
+                        grantor.getUsername(),
+                        delegate.getUsername(),
+                        message,
+                        Map.of(
+                                "reasonCode", code,
+                                "grantorRole", grantor.getRole().getName().name(),
+                                "delegateRole", delegate.getRole().getName().name(),
+                                "startDate", request.startDate().toString(),
+                                "endDate", request.endDate().toString()
+                        )
+                );
+                HttpStatus status = switch (code) {
+                    case "OVERLAPPING_DELEGATION", "DELEGATION_CYCLE" -> HttpStatus.CONFLICT;
+                    case "INVALID_TIME_WINDOW", "SELF_DELEGATION", "DURATION_EXCEEDS_POLICY" -> HttpStatus.BAD_REQUEST;
+                    default -> HttpStatus.FORBIDDEN;
+                };
+                throw new ResponseStatusException(status, message);
             }
+            case DelegationRuleResult.Allowed _ -> {
+                String delegationId = UUID.randomUUID().toString();
+                String cleanReason = (request.reason() == null || request.reason().isBlank())
+                        ? "Gecici operasyonel yetki devri"
+                        : request.reason().trim();
+                LocalDateTime nowUtc = LocalDateTime.now(clock);
 
-            DelegationRuleResult ruleResult = DelegationRuleResult.validateGrant(
-                    grantor.getId(),
-                    grantor.getRole().getName(),
-                    delegate.getId(),
-                    delegate.getRole().getName(),
-                    request.startDate(),
-                    request.endDate(),
-                    maxDurationDays,
-                    createsCycle,
-                    hasOverlap
-            );
+                DelegationEntity saved = delegationJpaRepository.save(new DelegationEntity(
+                        delegationId,
+                        grantor.getId(),
+                        delegate.getId(),
+                        request.startDate(),
+                        request.endDate(),
+                        cleanReason,
+                        nowUtc
+                ));
 
-            return switch (ruleResult) {
-                case DelegationRuleResult.Denied(var code, var message) -> {
-                    auditService.record(
-                            AuditEventType.DELEGATION_REJECTED,
-                            "DENIED",
-                            grantor.getUsername(),
-                            delegate.getUsername(),
-                            message,
-                            Map.of(
-                                    "reasonCode", code,
-                                    "grantorRole", grantor.getRole().getName().name(),
-                                    "delegateRole", delegate.getRole().getName().name(),
-                                    "startDate", request.startDate().toString(),
-                                    "endDate", request.endDate().toString()
-                            )
-                    );
-                    HttpStatus status = switch (code) {
-                        case "OVERLAPPING_DELEGATION", "DELEGATION_CYCLE" -> HttpStatus.CONFLICT;
-                        case "INVALID_TIME_WINDOW", "SELF_DELEGATION", "DURATION_EXCEEDS_POLICY" -> HttpStatus.BAD_REQUEST;
-                        default -> HttpStatus.FORBIDDEN;
-                    };
-                    throw new ResponseStatusException(status, message);
-                }
-                case DelegationRuleResult.Allowed _ -> {
-                    String delegationId = UUID.randomUUID().toString();
-                    String cleanReason = (request.reason() == null || request.reason().isBlank())
-                            ? "Gecici operasyonel yetki devri"
-                            : request.reason().trim();
-                    LocalDateTime nowUtc = LocalDateTime.now(clock);
+                Map<String, Object> outboxPayload = new LinkedHashMap<>();
+                outboxPayload.put("delegationId", saved.getId());
+                outboxPayload.put("fromUserId", grantor.getId());
+                outboxPayload.put("fromUsername", grantor.getUsername());
+                outboxPayload.put("fromFullName", grantor.getFullName());
+                outboxPayload.put("fromRole", grantor.getRole().getName().name());
+                outboxPayload.put("toUserId", delegate.getId());
+                outboxPayload.put("toUsername", delegate.getUsername());
+                outboxPayload.put("toFullName", delegate.getFullName());
+                outboxPayload.put("toRole", delegate.getRole().getName().name());
+                outboxPayload.put("startDate", ISO.format(saved.getStartDate()));
+                outboxPayload.put("endDate", ISO.format(saved.getEndDate()));
+                outboxPayload.put("reason", saved.getReason());
+                outboxPayload.put("createdAt", ISO.format(saved.getCreatedAt()));
 
-                    DelegationView created;
-                    try {
-                        created = graphGateway.createDelegation(
-                                delegationId,
-                                toGraphNode(grantor),
-                                toGraphNode(delegate),
-                                request.startDate(),
-                                request.endDate(),
-                                cleanReason,
-                                nowUtc
-                        );
-                    } catch (Exception ex) {
-                        throw new IllegalStateException("Neo4j vekalet yazimi basarisiz: " + ex.getMessage(), ex);
-                    }
+                outboxService.enqueue("DELEGATION", saved.getId(), OutboxService.EVENT_DELEGATION_CREATED, outboxPayload);
 
-                    Map<String, Object> auditDetails = new LinkedHashMap<>();
-                    auditDetails.put("delegationId", created.delegationId());
-                    auditDetails.put("fromUserId", grantor.getId());
-                    auditDetails.put("toUserId", delegate.getId());
-                    auditDetails.put("startDate", created.startDate().toString());
-                    auditDetails.put("endDate", created.endDate().toString());
-                    auditDetails.put("reason", created.reason());
-                    auditDetails.put("effectiveStatus", created.effectiveStatus());
+                DelegationView view = toView(saved, grantor, delegate, nowUtc);
 
-                    auditService.record(
-                            AuditEventType.DELEGATION_GRANTED,
-                            "SUCCESS",
-                            grantor.getUsername(),
-                            delegate.getUsername(),
-                            "%s (%s) -> %s (%s) vekalet verildi."
-                                    .formatted(grantor.getFullName(), grantor.getRole().getName(),
-                                            delegate.getFullName(), delegate.getRole().getName()),
-                            auditDetails
-                    );
-                    yield created;
-                }
-            };
-        }
+                Map<String, Object> auditDetails = new LinkedHashMap<>();
+                auditDetails.put("delegationId", view.delegationId());
+                auditDetails.put("fromUserId", grantor.getId());
+                auditDetails.put("toUserId", delegate.getId());
+                auditDetails.put("startDate", view.startDate().toString());
+                auditDetails.put("endDate", view.endDate().toString());
+                auditDetails.put("reason", view.reason());
+                auditDetails.put("effectiveStatus", view.effectiveStatus());
+
+                auditService.record(
+                        AuditEventType.DELEGATION_GRANTED,
+                        "SUCCESS",
+                        grantor.getUsername(),
+                        delegate.getUsername(),
+                        "%s (%s) -> %s (%s) vekalet verildi."
+                                .formatted(grantor.getFullName(), grantor.getRole().getName(),
+                                        delegate.getFullName(), delegate.getRole().getName()),
+                        auditDetails
+                );
+                yield view;
+            }
+        };
     }
 
+    @Transactional
     public DelegationView revokeDelegation(String actorUsername, String delegationId, String revokeReason) {
         UserEntity actor = findUserByUsername(actorUsername);
         LocalDateTime nowUtc = LocalDateTime.now(clock);
 
-        DelegationView existing;
-        try {
-            existing = graphGateway.findDelegationById(delegationId, nowUtc)
-                    .orElseThrow(() -> new ResponseStatusException(
-                            HttpStatus.NOT_FOUND, "Vekalet kaydi bulunamadi."));
-        } catch (ResponseStatusException rse) {
-            throw rse;
-        } catch (Exception ex) {
-            throw new IllegalStateException("Neo4j vekalet kaydi okunamadi: " + ex.getMessage(), ex);
-        }
+        DelegationEntity existing = delegationJpaRepository.findById(delegationId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Vekalet kaydi bulunamadi."));
+
+        UserEntity grantor = userRepository.findById(existing.getGrantorId()).orElse(null);
+        UserEntity delegate = userRepository.findById(existing.getDelegateId()).orElse(null);
+        String delegateUsername = delegate != null ? delegate.getUsername() : "user#" + existing.getDelegateId();
 
         // Resource-level ownership check: only the granting TEAM_LEAD may revoke their own delegation
-        if (actor.getRole().getName() != RoleName.TEAM_LEAD || !existing.fromUserId().equals(actor.getId())) {
+        if (actor.getRole().getName() != RoleName.TEAM_LEAD || !existing.getGrantorId().equals(actor.getId())) {
             auditService.record(
                     AuditEventType.AUTHORIZATION_DENIED,
                     "DENIED",
                     actor.getUsername(),
-                    existing.toUsername(),
+                    delegateUsername,
                     "Yetkisiz vekalet iptal denemesi engellendi.",
                     Map.of(
                             "delegationId", delegationId,
                             "actorUserId", actor.getId(),
-                            "ownerUserId", existing.fromUserId()
+                            "ownerUserId", existing.getGrantorId()
                     )
             );
             throw new ResponseStatusException(
@@ -194,40 +218,54 @@ public class DelegationService {
             );
         }
 
-        // Idempotent revoke: if already revoked, return existing safely
-        if ("REVOKED".equalsIgnoreCase(existing.storedStatus())) {
-            return existing;
+        // Idempotent revoke: already revoked returns existing view cleanly
+        if ("REVOKED".equalsIgnoreCase(existing.getStatus())) {
+            return toView(existing, grantor, delegate, nowUtc);
         }
 
         String cleanRevokeReason = (revokeReason == null || revokeReason.isBlank())
                 ? "Vekalet veren tarafindan iptal edildi"
                 : revokeReason.trim();
 
-        DelegationView revoked = graphGateway.revokeDelegation(delegationId, nowUtc, cleanRevokeReason)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Vekalet kaydi bulunamadi."));
+        existing.revoke(nowUtc, cleanRevokeReason);
+        DelegationEntity saved = delegationJpaRepository.save(existing);
+
+        outboxService.enqueue(
+                "DELEGATION",
+                saved.getId(),
+                OutboxService.EVENT_DELEGATION_REVOKED,
+                Map.of(
+                        "delegationId", saved.getId(),
+                        "revokedAt", ISO.format(nowUtc),
+                        "revokeReason", cleanRevokeReason
+                )
+        );
 
         auditService.record(
                 AuditEventType.DELEGATION_REVOKED,
                 "SUCCESS",
                 actor.getUsername(),
-                revoked.toUsername(),
+                delegateUsername,
                 "Vekalet iptal edildi: " + delegationId,
                 Map.of(
                         "delegationId", delegationId,
-                        "fromUsername", revoked.fromUsername(),
-                        "toUsername", revoked.toUsername(),
+                        "fromUsername", actor.getUsername(),
+                        "toUsername", delegateUsername,
                         "revokeReason", cleanRevokeReason
                 )
         );
-        return revoked;
+        return toView(saved, grantor, delegate, nowUtc);
     }
 
+    @Transactional(readOnly = true)
     public AuthorityCheckResponse checkAuthority(String actorUsername, Long targetUserId, LocalDateTime referenceTime) {
         UserEntity actor = findUserByUsername(actorUsername);
         LocalDateTime checkAt = referenceTime != null ? referenceTime : LocalDateTime.now(clock);
 
         boolean checkingOtherUser = targetUserId != null && !targetUserId.equals(actor.getId());
-        if (checkingOtherUser && actor.getRole().getName() != RoleName.TEAM_LEAD) {
+        boolean canInspectOthers = actor.getRole().getName() == RoleName.TEAM_LEAD
+                || actor.getRole().getName() == RoleName.ADMIN;
+        if (checkingOtherUser && !canInspectOthers) {
             auditService.record(
                     AuditEventType.AUTHORIZATION_DENIED,
                     "DENIED",
@@ -265,12 +303,17 @@ public class DelegationService {
             throw new IllegalStateException("Neo4j baglantisi kurulamadi; yetki dogrulanamadi.", ex);
         }
 
-        // Cross-database Source-of-Truth enforcement (H2 is authoritative for active roles):
-        // A graph delegation is ONLY honored if target STILL holds PO and grantor STILL exists with TEAM_LEAD in H2.
-        List<DelegationView> verifiedActive = target.getRole().getName() == RoleName.PO
+        // Cross-database Source-of-Truth verification:
+        // 1. Target must be enabled and STILL hold PO.
+        // 2. Grantor must exist, be enabled, and STILL hold TEAM_LEAD.
+        // 3. Authoritative relational delegation row must exist and remain ACTIVE (instant revocation consistency).
+        List<DelegationView> verifiedActive = (target.isEnabled() && target.getRole().getName() == RoleName.PO)
                 ? rawActive.stream()
+                .filter(d -> delegationJpaRepository.findById(d.delegationId())
+                        .map(entity -> "ACTIVE".equalsIgnoreCase(entity.getStatus()))
+                        .orElse(false))
                 .filter(d -> userRepository.findById(d.fromUserId())
-                        .map(u -> u.getRole().getName() == RoleName.TEAM_LEAD)
+                        .map(u -> u.isEnabled() && u.getRole().getName() == RoleName.TEAM_LEAD)
                         .orElse(false))
                 .toList()
                 : List.of();
@@ -280,12 +323,12 @@ public class DelegationService {
                 .collect(Collectors.toSet());
 
         List<List<String>> verifiedChains = rawChains.stream()
-                .filter(chain -> chain.size() == 2) // Direct-only policy enforced strictly
+                .filter(chain -> chain.size() == 2)
                 .filter(chain -> verifiedGrantorUsernames.stream().anyMatch(u -> chain.getFirst().startsWith(u + " ")))
                 .toList();
 
         boolean hasActiveDelegation = !verifiedActive.isEmpty();
-        boolean isDirectTeamLead = target.getRole().getName() == RoleName.TEAM_LEAD;
+        boolean isDirectTeamLead = target.isEnabled() && target.getRole().getName() == RoleName.TEAM_LEAD;
         boolean hasTeamLeadAuthority = isDirectTeamLead || hasActiveDelegation;
 
         String authoritySource = isDirectTeamLead
@@ -373,17 +416,26 @@ public class DelegationService {
         );
     }
 
+    @Transactional(readOnly = true)
     public List<DelegationView> listDelegationsForActor(String actorUsername) {
         UserEntity actor = findUserByUsername(actorUsername);
-        List<DelegationView> all = graphGateway.findAllDelegations(LocalDateTime.now(clock));
-        if (actor.getRole().getName() == RoleName.TEAM_LEAD) {
-            return all;
-        }
-        return all.stream()
-                .filter(d -> d.fromUserId().equals(actor.getId()) || d.toUserId().equals(actor.getId()))
+        LocalDateTime nowUtc = LocalDateTime.now(clock);
+        boolean canViewAll = actor.getRole().getName() == RoleName.TEAM_LEAD
+                || actor.getRole().getName() == RoleName.ADMIN;
+
+        List<DelegationEntity> entities = canViewAll
+                ? delegationJpaRepository.findAllByOrderByCreatedAtDesc()
+                : delegationJpaRepository.findByGrantorIdOrDelegateIdOrderByCreatedAtDesc(actor.getId(), actor.getId());
+
+        Map<Long, UserEntity> usersById = userRepository.findAllByOrderByIdAsc().stream()
+                .collect(Collectors.toMap(UserEntity::getId, Function.identity()));
+
+        return entities.stream()
+                .map(e -> toView(e, usersById.get(e.getGrantorId()), usersById.get(e.getDelegateId()), nowUtc))
                 .toList();
     }
 
+    @Transactional(readOnly = true)
     public GraphSnapshot graphSnapshotForActor(String actorUsername) {
         UserEntity actor = findUserByUsername(actorUsername);
         boolean healthy = graphGateway.isHealthy();
@@ -400,9 +452,15 @@ public class DelegationService {
                 ))
                 .toList();
 
-        List<GraphNode> allNodes = graphGateway.findAllPersons();
+        List<GraphNode> allNodes = healthy
+                ? graphGateway.findAllPersons()
+                : userRepository.findAllByOrderByIdAsc().stream().map(DelegationService::toGraphNode).toList();
+
+        boolean canViewAll = actor.getRole().getName() == RoleName.TEAM_LEAD
+                || actor.getRole().getName() == RoleName.ADMIN;
+
         List<GraphNode> visibleNodes;
-        if (actor.getRole().getName() == RoleName.TEAM_LEAD) {
+        if (canViewAll) {
             visibleNodes = allNodes;
         } else {
             Set<Long> connectedIds = edges.stream()
@@ -414,6 +472,68 @@ public class DelegationService {
                     .toList();
         }
         return new GraphSnapshot(visibleNodes, edges, healthy);
+    }
+
+    /**
+     * Rebuilds / reconciles Neo4j projection idempotently from the authoritative relational DB.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> reconcileNeo4jProjection(String adminUsername) {
+        int outboxDrained = outboxProcessor.processPendingBatch(100);
+        List<UserEntity> users = userRepository.findAllByOrderByIdAsc();
+        Map<Long, UserEntity> usersById = users.stream()
+                .collect(Collectors.toMap(UserEntity::getId, Function.identity()));
+
+        for (UserEntity user : users) {
+            graphGateway.upsertPerson(
+                    user.getId(),
+                    user.getUsername(),
+                    user.getFullName(),
+                    user.getRole().getName().name()
+            );
+        }
+
+        List<DelegationEntity> delegations = delegationJpaRepository.findAllByOrderByCreatedAtDesc();
+        for (DelegationEntity d : delegations) {
+            UserEntity grantor = usersById.get(d.getGrantorId());
+            UserEntity delegate = usersById.get(d.getDelegateId());
+            if (grantor == null || delegate == null) {
+                continue;
+            }
+            graphGateway.createDelegation(
+                    d.getId(),
+                    toGraphNode(grantor),
+                    toGraphNode(delegate),
+                    d.getStartDate(),
+                    d.getEndDate(),
+                    d.getReason(),
+                    d.getCreatedAt()
+            );
+            if ("REVOKED".equalsIgnoreCase(d.getStatus())) {
+                graphGateway.revokeDelegation(
+                        d.getId(),
+                        d.getRevokedAt() != null ? d.getRevokedAt() : LocalDateTime.now(clock),
+                        d.getRevokeReason()
+                );
+            }
+        }
+
+        Map<String, Object> report = Map.of(
+                "outboxDrained", outboxDrained,
+                "syncedUsers", users.size(),
+                "syncedDelegations", delegations.size(),
+                "pendingOutbox", outboxService.pendingCount(),
+                "failedOutbox", outboxService.failedCount()
+        );
+        auditService.record(
+                AuditEventType.GRAPH_RECONCILED,
+                "SUCCESS",
+                adminUsername,
+                "neo4j",
+                "Neo4j projection authoritative iliskisel DB ile uzlastirildi.",
+                report
+        );
+        return report;
     }
 
     private UserEntity findUserByUsername(String username) {
@@ -428,6 +548,32 @@ public class DelegationService {
                 user.getUsername(),
                 user.getFullName(),
                 user.getRole().getName().name()
+        );
+    }
+
+    private static DelegationView toView(
+            DelegationEntity entity,
+            UserEntity grantor,
+            UserEntity delegate,
+            LocalDateTime referenceTime
+    ) {
+        return new DelegationView(
+                entity.getId(),
+                entity.getGrantorId(),
+                grantor != null ? grantor.getUsername() : "user#" + entity.getGrantorId(),
+                grantor != null ? grantor.getFullName() : "Bilinmeyen Kullanici",
+                grantor != null ? grantor.getRole().getName().name() : "UNKNOWN",
+                entity.getDelegateId(),
+                delegate != null ? delegate.getUsername() : "user#" + entity.getDelegateId(),
+                delegate != null ? delegate.getFullName() : "Bilinmeyen Kullanici",
+                delegate != null ? delegate.getRole().getName().name() : "UNKNOWN",
+                entity.getStartDate(),
+                entity.getEndDate(),
+                entity.getReason(),
+                entity.getStatus(),
+                DelegationView.computeEffectiveStatus(
+                        entity.getStatus(), entity.getStartDate(), entity.getEndDate(), referenceTime),
+                entity.getCreatedAt()
         );
     }
 }

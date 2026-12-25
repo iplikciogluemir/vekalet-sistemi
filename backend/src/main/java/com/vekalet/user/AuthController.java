@@ -3,6 +3,7 @@ package com.vekalet.user;
 import com.vekalet.audit.AuditEventType;
 import com.vekalet.audit.AuditService;
 import com.vekalet.config.AuthRateLimiter;
+import com.vekalet.config.ClientIpResolver;
 import com.vekalet.config.TokenRevocationService;
 import com.vekalet.user.UserDtos.AuthResponse;
 import com.vekalet.user.UserDtos.LoginRequest;
@@ -26,69 +27,69 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/auth")
-@Tag(name = "Kimlik Yonetimi (H2)", description = "Kullanici kayit, giris, oturum iptali ve JWT islemleri")
+@Tag(name = "Kimlik Yonetimi", description = "Public USER kaydi, giris, kalici JWT iptali ve oturum islemleri")
 public class AuthController {
 
     private final UserService userService;
     private final AuthRateLimiter rateLimiter;
+    private final ClientIpResolver clientIpResolver;
     private final TokenRevocationService tokenRevocationService;
     private final AuditService auditService;
 
     public AuthController(
             UserService userService,
             AuthRateLimiter rateLimiter,
+            ClientIpResolver clientIpResolver,
             TokenRevocationService tokenRevocationService,
             AuditService auditService
     ) {
         this.userService = userService;
         this.rateLimiter = rateLimiter;
+        this.clientIpResolver = clientIpResolver;
         this.tokenRevocationService = tokenRevocationService;
         this.auditService = auditService;
     }
 
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Kullanici kaydi", description = "H2 veritabanina kullanici kaydeder ve ayni ID ile Neo4j Person dugumu olusturur")
+    @Operation(
+            summary = "Public kullanici kaydi (sabit USER rolu)",
+            description = "Guvenlik geregi tum public kayitlar USER roluyle olusturulur; yetkili roller ADMIN tarafindan atanir"
+    )
     public AuthResponse register(@Valid @RequestBody RegisterRequest request, HttpServletRequest httpRequest) {
-        rateLimiter.checkAllowed("register:" + clientIp(httpRequest));
+        rateLimiter.checkAllowed("register:" + clientIpResolver.resolve(httpRequest));
         return userService.register(request);
     }
 
     @PostMapping("/login")
-    @Operation(summary = "Kullanici girisi", description = "BCrypt dogrulamasi sonrasi kisa omurlu JWT Bearer token uretir")
+    @Operation(summary = "Kullanici girisi", description = "BCrypt dogrulamasi sonrasi authzVersion iceren JWT Bearer token uretir")
     public AuthResponse login(@Valid @RequestBody LoginRequest request, HttpServletRequest httpRequest) {
-        rateLimiter.checkAllowed("login:" + clientIp(httpRequest) + ":" + request.username().trim().toLowerCase());
+        String ip = clientIpResolver.resolve(httpRequest);
+        rateLimiter.checkAllowed("login:" + ip + ":" + request.username().trim().toLowerCase());
         return userService.login(request);
     }
 
     @PostMapping("/logout")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    @Operation(summary = "Oturumu kapat ve tokeni iptal et", description = "Mevcut JWT'nin jti kimligini sunucu tarafinda gecersiz kilar")
+    @Operation(summary = "Oturumu kapat ve tokeni kalici olarak iptal et")
     public void logout(Authentication authentication) {
         if (authentication != null && authentication.getPrincipal() instanceof Jwt jwt) {
-            tokenRevocationService.revoke(jwt.getId(), jwt.getExpiresAt());
+            Number uid = jwt.getClaim("uid");
+            tokenRevocationService.revoke(jwt.getId(), uid != null ? uid.longValue() : null, jwt.getExpiresAt());
             auditService.record(
                     AuditEventType.USER_LOGOUT,
                     "SUCCESS",
                     authentication.getName(),
                     authentication.getName(),
-                    "Kullanici oturumu kapatildi ve JWT iptal edildi.",
+                    "Kullanici oturumu kapatildi ve JWT kalici iptal listesine eklendi.",
                     Map.of("jti", jwt.getId() != null ? jwt.getId() : "none")
             );
         }
     }
 
     @GetMapping("/me")
-    @Operation(summary = "Aktif kullanici bilgisi", description = "Gecerli JWT token sahibi kullaniciyi dondurur")
+    @Operation(summary = "Aktif kullanici bilgisi")
     public UserSummary me(Authentication authentication) {
         return userService.getByUsername(authentication.getName());
-    }
-
-    private static String clientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            return forwarded.split(",")[0].trim();
-        }
-        return request.getRemoteAddr() != null ? request.getRemoteAddr() : "unknown";
     }
 }

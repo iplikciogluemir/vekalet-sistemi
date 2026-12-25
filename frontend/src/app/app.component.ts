@@ -55,6 +55,7 @@ export class AppComponent implements OnInit {
     () => this.delegations().filter((d) => d.effectiveStatus === 'ACTIVE').length
   );
   readonly isTeamLead = computed(() => this.currentUser()?.role === 'TEAM_LEAD');
+  readonly isAdmin = computed(() => this.currentUser()?.role === 'ADMIN');
 
   readonly filteredDelegations = computed(() => {
     const status = this.statusFilter();
@@ -76,20 +77,18 @@ export class AppComponent implements OnInit {
 
   // Forms (UTC canonical inputs matching backend Clock.systemUTC())
   loginForm = { username: 'tl', password: 'Demo1234!' };
-  registerForm: {
-    username: string;
-    firstName: string;
-    lastName: string;
-    email: string;
-    password: string;
-    role: RoleName;
-  } = {
+  registerForm = {
     username: '',
     firstName: '',
     lastName: '',
     email: '',
     password: '',
+  };
+
+  adminRoleForm: { userId: number; role: RoleName; reason: string } = {
+    userId: 0,
     role: 'PO',
+    reason: 'Kurumsal rol atamasi',
   };
 
   delegationForm = {
@@ -206,6 +205,10 @@ export class AppComponent implements OnInit {
         }
         if (!this.checkForm.userId && (defaultPo || users[0])) {
           this.checkForm.userId = (defaultPo ?? users[0]).id;
+        }
+        if (!this.adminRoleForm.userId) {
+          const nonAdmin = users.find((u) => u.id !== this.currentUser()?.id);
+          if (nonAdmin) this.adminRoleForm.userId = nonAdmin.id;
         }
         this.busy.set(false);
       },
@@ -324,6 +327,83 @@ export class AppComponent implements OnInit {
           this.reloadAuditOnly();
         },
       });
+  }
+
+  submitAdminRoleChange(): void {
+    const jwt = this.token();
+    if (!jwt || this.busy()) return;
+    this.busy.set(true);
+    this.api
+      .adminChangeRole(jwt, Number(this.adminRoleForm.userId), this.adminRoleForm.role, this.adminRoleForm.reason)
+      .subscribe({
+        next: (updated) => {
+          this.showMessage(
+            'success',
+            `${updated.username} rolü ${updated.role} olarak güncellendi (eski JWT'ler geçersiz kılındı, Neo4j outbox senkronize edildi).`
+          );
+          this.refreshDashboard();
+        },
+        error: (err) => {
+          this.busy.set(false);
+          this.handleApiError(err, 'Rol güncellenemedi.');
+        },
+      });
+  }
+
+  adminToggleEnabled(user: UserSummary): void {
+    const jwt = this.token();
+    if (!jwt || this.busy()) return;
+    this.busy.set(true);
+    this.api
+      .adminChangeStatus(jwt, user.id, !user.enabled, 'Admin paneli uzerinden durum degisikligi')
+      .subscribe({
+        next: (updated) => {
+          this.showMessage(
+            'success',
+            `${updated.username} hesabı ${updated.enabled ? 'AKTİF' : 'PASİF'} yapıldı.`
+          );
+          this.refreshDashboard();
+        },
+        error: (err) => {
+          this.busy.set(false);
+          this.handleApiError(err, 'Hesap durumu güncellenemedi.');
+        },
+      });
+  }
+
+  adminForceLogout(user: UserSummary): void {
+    const jwt = this.token();
+    if (!jwt || this.busy()) return;
+    this.busy.set(true);
+    this.api.adminForceLogout(jwt, user.id).subscribe({
+      next: (updated) => {
+        this.showMessage('success', `${updated.username} kullanıcısının tüm JWT oturumları sonlandırıldı.`);
+        this.refreshDashboard();
+      },
+      error: (err) => {
+        this.busy.set(false);
+        this.handleApiError(err, 'Zorunlu çıkış başarısız.');
+      },
+    });
+  }
+
+  adminReconcile(): void {
+    const jwt = this.token();
+    if (!jwt || this.busy()) return;
+    this.busy.set(true);
+    this.api.adminReconcileGraph(jwt).subscribe({
+      next: (report) => {
+        this.showMessage(
+          'success',
+          `Neo4j uzlaştırıldı: ${report['syncedUsers']} kullanıcı, ${report['syncedDelegations']} vekalet senkronize edildi.`
+        );
+        this.refreshDashboard();
+      },
+      error: (err) => {
+        this.busy.set(false);
+        this.handleApiError(err, 'Neo4j uzlaştırma başarısız.');
+      },
+    });
   }
 
   private reloadAuditOnly(): void {

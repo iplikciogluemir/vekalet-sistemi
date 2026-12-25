@@ -108,14 +108,13 @@ public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
                 SET to.username = $toUsername,
                     to.fullName = $toFullName,
                     to.role = $toRole
-                CREATE (from)-[d:DELEGATED_TO {
-                    delegationId: $delegationId,
-                    startDate: localdatetime($startDate),
-                    endDate: localdatetime($endDate),
-                    reason: $reason,
-                    status: 'ACTIVE',
-                    createdAt: localdatetime($createdAt)
-                }]->(to)
+                MERGE (from)-[d:DELEGATED_TO {delegationId: $delegationId}]->(to)
+                ON CREATE SET
+                    d.startDate = localdatetime($startDate),
+                    d.endDate = localdatetime($endDate),
+                    d.reason = $reason,
+                    d.status = 'ACTIVE',
+                    d.createdAt = localdatetime($createdAt)
                 RETURN d.delegationId AS delegationId,
                        from.userId AS fromUserId,
                        from.username AS fromUsername,

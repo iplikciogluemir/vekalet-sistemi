@@ -12,6 +12,11 @@ public final class UserDtos {
     private UserDtos() {
     }
 
+    /**
+     * Public self-registration request.
+     * Deliberately contains NO role field: server always assigns RoleName.USER to prevent
+     * self-escalation. Privileged roles (TEAM_LEAD, PO, ADMIN) require ADMIN provisioning.
+     */
     public record RegisterRequest(
             @NotBlank(message = "Kullanici adi bos olamaz")
             @Size(min = 2, max = 64, message = "Kullanici adi 2-64 karakter olmalidir")
@@ -30,11 +35,8 @@ public final class UserDtos {
             String email,
 
             @NotBlank(message = "Sifre bos olamaz")
-            @Size(min = 6, max = 72, message = "Sifre en az 6 karakter olmalidir")
-            String password,
-
-            @NotNull(message = "Rol secilmelidir")
-            RoleName role
+            @Size(min = 8, max = 72, message = "Sifre en az 8 karakter olmalidir")
+            String password
     ) {
     }
 
@@ -47,6 +49,24 @@ public final class UserDtos {
     ) {
     }
 
+    public record ChangeRoleRequest(
+            @NotNull(message = "Yeni rol secilmelidir")
+            RoleName role,
+
+            @Size(max = 250)
+            String reason
+    ) {
+    }
+
+    public record ChangeStatusRequest(
+            @NotNull(message = "Hesap durumu belirtilmelidir")
+            Boolean enabled,
+
+            @Size(max = 250)
+            String reason
+    ) {
+    }
+
     public record UserSummary(
             Long id,
             String username,
@@ -56,6 +76,8 @@ public final class UserDtos {
             String email,
             RoleName role,
             String roleDisplayName,
+            boolean enabled,
+            long authzVersion,
             LocalDateTime createdAt
     ) {
         public static UserSummary from(UserEntity entity) {
@@ -68,6 +90,8 @@ public final class UserDtos {
                     entity.getEmail(),
                     entity.getRole().getName(),
                     entity.getRole().getName().displayName(),
+                    entity.isEnabled(),
+                    entity.getAuthzVersion(),
                     entity.getCreatedAt()
             );
         }

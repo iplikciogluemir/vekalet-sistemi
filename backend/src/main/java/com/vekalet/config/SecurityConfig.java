@@ -1,6 +1,8 @@
 package com.vekalet.config;
 
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
+import com.vekalet.user.UserEntity;
+import com.vekalet.user.UserRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -11,6 +13,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
@@ -26,7 +29,6 @@ import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
-import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 import org.springframework.web.cors.CorsConfiguration;
@@ -50,6 +52,7 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
+            UserRepository userRepository,
             @Value("${spring.h2.console.enabled:false}") boolean h2ConsoleEnabled,
             @Value("${springdoc.swagger-ui.enabled:true}") boolean swaggerEnabled
     ) throws Exception {
@@ -81,22 +84,32 @@ public class SecurityConfig {
                     if (swaggerEnabled) {
                         auth.requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll();
                     }
+                    auth.requestMatchers("/api/admin/**").hasRole("ADMIN");
                     auth.anyRequest().authenticated();
                 })
                 .oauth2ResourceServer(oauth2 -> oauth2
-                        .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter()))
+                        .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter(userRepository)))
                 )
                 .build();
     }
 
+    /**
+     * Loads authoritative roles live from the relational DB rather than trusting stale JWT role claims.
+     */
     @Bean
-    public JwtAuthenticationConverter jwtAuthenticationConverter() {
-        var authoritiesConverter = new JwtGrantedAuthoritiesConverter();
-        authoritiesConverter.setAuthoritiesClaimName("roles");
-        authoritiesConverter.setAuthorityPrefix("ROLE_");
-
+    public JwtAuthenticationConverter jwtAuthenticationConverter(UserRepository userRepository) {
         var jwtConverter = new JwtAuthenticationConverter();
-        jwtConverter.setJwtGrantedAuthoritiesConverter(authoritiesConverter);
+        jwtConverter.setJwtGrantedAuthoritiesConverter(jwt -> {
+            Number uid = jwt.getClaim("uid");
+            if (uid == null) {
+                return List.of();
+            }
+            return userRepository.findById(uid.longValue())
+                    .filter(UserEntity::isEnabled)
+                    .map(u -> List.of(new SimpleGrantedAuthority("ROLE_" + u.getRole().getName().name())))
+                    .<java.util.Collection<org.springframework.security.core.GrantedAuthority>>map(List::copyOf)
+                    .orElseGet(List::of);
+        });
         return jwtConverter;
     }
 
@@ -128,6 +141,7 @@ public class SecurityConfig {
     public JwtDecoder jwtDecoder(
             SecretKey jwtSecretKey,
             TokenRevocationService tokenRevocationService,
+            UserRepository userRepository,
             Clock clock
     ) {
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(jwtSecretKey)
@@ -138,16 +152,41 @@ public class SecurityConfig {
         timestampValidator.setClock(clock);
 
         OAuth2TokenValidator<Jwt> issuerValidator = new JwtIssuerValidator(JwtService.ISSUER);
-        OAuth2TokenValidator<Jwt> revocationValidator = jwt -> {
+
+        OAuth2TokenValidator<Jwt> audienceValidator = jwt -> {
+            List<String> aud = jwt.getAudience();
+            if (aud == null || !aud.contains(JwtService.AUDIENCE)) {
+                return OAuth2TokenValidatorResult.failure(
+                        new OAuth2Error("invalid_token", "Gecersiz token audience degeri.", null));
+            }
+            return OAuth2TokenValidatorResult.success();
+        };
+
+        OAuth2TokenValidator<Jwt> liveSessionValidator = jwt -> {
             if (tokenRevocationService.isRevoked(jwt.getId())) {
                 return OAuth2TokenValidatorResult.failure(
                         new OAuth2Error("invalid_token", "Oturum tokeni iptal edilmistir.", null));
+            }
+            Number uid = jwt.getClaim("uid");
+            Number ver = jwt.getClaim("ver");
+            if (uid == null || ver == null) {
+                return OAuth2TokenValidatorResult.failure(
+                        new OAuth2Error("invalid_token", "Eksik token oturum bilgisi.", null));
+            }
+            UserEntity user = userRepository.findById(uid.longValue()).orElse(null);
+            if (user == null || !user.isEnabled()) {
+                return OAuth2TokenValidatorResult.failure(
+                        new OAuth2Error("invalid_token", "Kullanici hesabi aktif degil.", null));
+            }
+            if (user.getAuthzVersion() != ver.longValue()) {
+                return OAuth2TokenValidatorResult.failure(
+                        new OAuth2Error("invalid_token", "Yetki veya oturum degisikligi nedeniyle token gecersiz kilindi.", null));
             }
             return OAuth2TokenValidatorResult.success();
         };
 
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
-                timestampValidator, issuerValidator, revocationValidator
+                timestampValidator, issuerValidator, audienceValidator, liveSessionValidator
         ));
         return decoder;
     }

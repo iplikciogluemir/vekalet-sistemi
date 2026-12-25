@@ -22,7 +22,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   backend-and-frontend:
-    name: Backend (Java 25 + Neo4j) & Frontend (Angular)
+    name: Backend (Java 25 + Flyway + Neo4j) & Frontend (Angular)
     runs-on: ubuntu-latest
     services:
       neo4j:
@@ -45,7 +45,7 @@ jobs:
           java-version: "25"
           cache: maven
 
-      - name: Run Backend Security, Domain & Real Neo4j Cypher Integration Tests
+      - name: Run Backend Security, Concurrency, Outbox & Real Neo4j Cypher Tests
         run: mvn -B verify -f backend/pom.xml
         env:
           NEO4J_IT: "true"
@@ -62,33 +62,84 @@ jobs:
         run: npm ci && npm run build
 
   e2e-stack:
-    name: Full Stack E2E (Docker Compose + ELK + Kibana)
+    name: Full Lifecycle E2E (Docker Compose + Neo4j + ELK + Kibana)
     needs: backend-and-frontend
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Validate Compose Profiles
+      - name: Validate Dev and Prod Compose Profiles
         run: |
           docker compose config -q
           DUMMY_SECRET="$(openssl rand -hex 24)"
           JWT_SECRET="$DUMMY_SECRET" \
           NEO4J_USER=neo4j NEO4J_PASSWORD="$DUMMY_SECRET" \
           ELASTIC_PASSWORD="$DUMMY_SECRET" KIBANA_SYSTEM_PASSWORD="$DUMMY_SECRET" \
-          DB_URL=jdbc:postgresql://db:5432/v DB_USER=u DB_PASSWORD="$DUMMY_SECRET" \
-          CORS_ALLOWED_ORIGINS=https://example.com \
+          DB_URL=jdbc:postgresql://postgres:5432/vekalet DB_USER=vekalet DB_PASSWORD="$DUMMY_SECRET" \
+          CORS_ALLOWED_ORIGINS=https://example.com TRUSTED_PROXIES=10.0.0.0/8 \
           docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
 
       - name: Start Full Stack
         run: docker compose up -d --build
 
-      - name: Verify API, Delegation Flow, Kibana Panel & Elasticsearch Logs
+      - name: Verify Full Delegation Lifecycle, Security Controls & ELK Pipeline
         run: |
-          curl -sf --retry 40 --retry-delay 5 --retry-all-errors http://127.0.0.1:4200/api/welcome | grep -q "Merhaba"
-          curl -sf --retry 40 --retry-delay 5 --retry-all-errors -H 'Content-Type: application/json' \
-            -d '{"username":"tl","password":"Demo1234!"}' http://127.0.0.1:4200/api/auth/login > /dev/null
+          set -euo pipefail
+          BASE="http://127.0.0.1:4200"
+
+          # 1) Welcome & Health
+          curl -sf --retry 40 --retry-delay 5 --retry-all-errors "$BASE/api/welcome" | grep -q "Merhaba"
+
+          # 2) Public register role escalation blocked (role=TEAM_LEAD ignored -> USER)
+          REG_ROLE=$(curl -sf -X POST "$BASE/api/auth/register" \
+            -H 'Content-Type: application/json' \
+            -d '{"username":"e2e_user","firstName":"E2E","lastName":"User","email":"e2e@test.local","password":"StrongPassword1!","role":"TEAM_LEAD"}' \
+            | python3 -c "import sys,json; print(json.load(sys.stdin)['user']['role'])")
+          test "$REG_ROLE" = "USER"
+
+          # 3) Login as TEAM_LEAD and po_can (no initial delegation)
+          TL_TOKEN=$(curl -sf -X POST "$BASE/api/auth/login" -H 'Content-Type: application/json' \
+            -d '{"username":"tl","password":"Demo1234!"}' \
+            | python3 -c "import sys,json; print(json.load(sys.stdin)['token'])")
+          PO_RESP=$(curl -sf -X POST "$BASE/api/auth/login" -H 'Content-Type: application/json' \
+            -d '{"username":"po_can","password":"Demo1234!"}')
+          PO_TOKEN=$(echo "$PO_RESP" | python3 -c "import sys,json; print(json.load(sys.stdin)['token'])")
+          PO_ID=$(echo "$PO_RESP" | python3 -c "import sys,json; print(json.load(sys.stdin)['user']['id'])")
+
+          # 4) Before delegation: po_can protected action MUST fail with 403
+          BEFORE_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/delegations/protected-action" \
+            -H "Authorization: Bearer $PO_TOKEN" -H 'Content-Type: application/json' \
+            -d '{"actionName":"CI_E2E_DEPLOY","targetResource":"billing-api"}')
+          test "$BEFORE_CODE" = "403"
+
+          # 5) Create active delegation (tl -> po_can)
+          START=$(python3 -c "from datetime import datetime,timezone,timedelta; print((datetime.now(timezone.utc)-timedelta(minutes=5)).strftime('%Y-%m-%dT%H:%M:%S'))")
+          END=$(python3 -c "from datetime import datetime,timezone,timedelta; print((datetime.now(timezone.utc)+timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M:%S'))")
+          DEL_ID=$(curl -sf -X POST "$BASE/api/delegations" \
+            -H "Authorization: Bearer $TL_TOKEN" -H 'Content-Type: application/json' \
+            -d "{\"toUserId\":$PO_ID,\"startDate\":\"$START\",\"endDate\":\"$END\",\"reason\":\"CI E2E lifecycle\"}" \
+            | python3 -c "import sys,json; print(json.load(sys.stdin)['delegationId'])")
+
+          # 6) During active delegation: po_can protected action MUST succeed (200)
+          curl -sf -X POST "$BASE/api/delegations/protected-action" \
+            -H "Authorization: Bearer $PO_TOKEN" -H 'Content-Type: application/json' \
+            -d '{"actionName":"CI_E2E_DEPLOY","targetResource":"billing-api"}' | grep -q "DELEGATED_AUTHORITY"
+
+          # 7) Revoke delegation -> po_can protected action MUST immediately fail (403)
+          curl -sf -X DELETE "$BASE/api/delegations/$DEL_ID" -H "Authorization: Bearer $TL_TOKEN" | grep -q "REVOKED"
+          AFTER_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/delegations/protected-action" \
+            -H "Authorization: Bearer $PO_TOKEN" -H 'Content-Type: application/json' \
+            -d '{"actionName":"CI_E2E_DEPLOY","targetResource":"billing-api"}')
+          test "$AFTER_CODE" = "403"
+
+          # 8) Logout revokes JWT persistently -> old token MUST return 401
+          curl -sf -X POST "$BASE/api/auth/logout" -H "Authorization: Bearer $PO_TOKEN"
+          REVOKED_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/auth/me" -H "Authorization: Bearer $PO_TOKEN")
+          test "$REVOKED_CODE" = "401"
+
+          # 9) Verify Kibana dashboard & Elasticsearch audit logs
           curl -sf --retry 40 --retry-delay 5 --retry-all-errors http://127.0.0.1:5601/api/saved_objects/dashboard/vekalet-takip > /dev/null
-          curl -sf --retry 25 --retry-delay 5 --retry-all-errors 'http://127.0.0.1:9200/vekalet-logs-*/_search?q=eventType:USER_LOGIN' | grep -q SUCCESS
+          curl -sf --retry 25 --retry-delay 5 --retry-all-errors 'http://127.0.0.1:9200/vekalet-logs-*/_search?q=eventType:DELEGATION_REVOKED' | grep -q SUCCESS
 
       - name: Dump Logs on Failure
         if: failure()

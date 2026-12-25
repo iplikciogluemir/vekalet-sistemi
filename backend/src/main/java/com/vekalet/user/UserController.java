@@ -25,20 +25,20 @@ public class UserController {
     @GetMapping
     @Operation(
             summary = "Yetkili kullanici listesi",
-            description = "TEAM_LEAD tum ekip uyelerini, diger roller yalnizca kendi kaydini goruntuler"
+            description = "ADMIN ve TEAM_LEAD tum ekip uyelerini, diger roller yalnizca kendi kaydini goruntuler"
     )
     public List<UserSummary> listAll(Authentication authentication) {
-        return userService.listForViewer(authentication.getName(), isTeamLead(authentication));
+        return userService.listForViewer(authentication.getName(), canViewDirectory(authentication));
     }
 
     @GetMapping("/{id}")
     @Operation(summary = "ID ile kullanici getir")
     public UserSummary getById(@PathVariable Long id, Authentication authentication) {
-        return userService.getByIdForViewer(id, authentication.getName(), isTeamLead(authentication));
+        return userService.getByIdForViewer(id, authentication.getName(), canViewDirectory(authentication));
     }
 
-    private static boolean isTeamLead(Authentication auth) {
+    private static boolean canViewDirectory(Authentication auth) {
         return auth.getAuthorities().stream()
-                .anyMatch(a -> "ROLE_TEAM_LEAD".equals(a.getAuthority()));
+                .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()) || "ROLE_TEAM_LEAD".equals(a.getAuthority()));
     }
 }

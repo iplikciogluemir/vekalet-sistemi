@@ -9,6 +9,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 
 import java.time.LocalDateTime;
 
@@ -23,16 +24,16 @@ public class UserEntity {
     @Column(nullable = false, unique = true, length = 64)
     private String username;
 
-    @Column(nullable = false, length = 64)
+    @Column(name = "first_name", nullable = false, length = 64)
     private String firstName;
 
-    @Column(nullable = false, length = 64)
+    @Column(name = "last_name", nullable = false, length = 64)
     private String lastName;
 
     @Column(nullable = false, unique = true, length = 128)
     private String email;
 
-    @Column(nullable = false, length = 120)
+    @Column(name = "password_hash", nullable = false, length = 120)
     private String passwordHash;
 
     @ManyToOne(fetch = FetchType.EAGER, optional = false)
@@ -40,6 +41,16 @@ public class UserEntity {
     private RoleEntity role;
 
     @Column(nullable = false)
+    private boolean enabled = true;
+
+    @Column(name = "authz_version", nullable = false)
+    private long authzVersion = 1L;
+
+    @Version
+    @Column(nullable = false)
+    private long version = 0L;
+
+    @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
     protected UserEntity() {
@@ -51,7 +62,8 @@ public class UserEntity {
             String lastName,
             String email,
             String passwordHash,
-            RoleEntity role
+            RoleEntity role,
+            LocalDateTime createdAt
     ) {
         this.username = username;
         this.firstName = firstName;
@@ -59,7 +71,23 @@ public class UserEntity {
         this.email = email;
         this.passwordHash = passwordHash;
         this.role = role;
-        this.createdAt = LocalDateTime.now();
+        this.enabled = true;
+        this.authzVersion = 1L;
+        this.createdAt = createdAt;
+    }
+
+    public void changeRole(RoleEntity newRole) {
+        this.role = newRole;
+        this.authzVersion++;
+    }
+
+    public void setEnabled(boolean enabled) {
+        this.enabled = enabled;
+        this.authzVersion++;
+    }
+
+    public void bumpAuthzVersion() {
+        this.authzVersion++;
     }
 
     public Long getId() {
@@ -92,6 +120,18 @@ public class UserEntity {
 
     public RoleEntity getRole() {
         return role;
+    }
+
+    public boolean isEnabled() {
+        return enabled;
+    }
+
+    public long getAuthzVersion() {
+        return authzVersion;
+    }
+
+    public long getVersion() {
+        return version;
     }
 
     public LocalDateTime getCreatedAt() {

@@ -10,7 +10,13 @@ import org.springframework.transaction.PlatformTransactionManager;
 
 @Configuration
 @EnableJpaRepositories(
-        basePackages = "com.vekalet.user",
+        basePackages = {
+                "com.vekalet.user",
+                "com.vekalet.audit",
+                "com.vekalet.config",
+                "com.vekalet.outbox",
+                "com.vekalet.delegation.store"
+        },
         transactionManagerRef = "transactionManager"
 )
 public class PersistenceConfig {

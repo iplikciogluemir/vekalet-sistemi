@@ -1,56 +1,56 @@
 package com.vekalet.config;
 
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * In-memory JWT revocation list keyed by JWT ID (jti).
- * Automatically prunes expired entries so memory remains bounded.
+ * Persistent relational-DB-backed JWT revocation list keyed by JWT ID (jti).
+ * Survives backend restarts and is shared across horizontally scaled instances.
  */
 @Service
 public class TokenRevocationService {
 
+    private final RevokedTokenRepository repository;
     private final Clock clock;
-    private final Map<String, Instant> revokedTokens = new ConcurrentHashMap<>();
 
-    public TokenRevocationService(Clock clock) {
+    public TokenRevocationService(RevokedTokenRepository repository, Clock clock) {
+        this.repository = repository;
         this.clock = clock;
     }
 
-    public void revoke(String jti, Instant expiresAt) {
+    @Transactional
+    public void revoke(String jti, Long userId, Instant expiresAt) {
         if (jti == null || jti.isBlank()) {
             return;
         }
-        pruneExpired();
-        Instant expiry = expiresAt != null ? expiresAt : Instant.now(clock).plusSeconds(3600);
-        revokedTokens.put(jti, expiry);
+        Instant now = Instant.now(clock);
+        Instant expiry = expiresAt != null ? expiresAt : now.plusSeconds(3600);
+        if (!repository.existsById(jti)) {
+            repository.save(new RevokedTokenEntity(jti, userId, expiry, now));
+        }
     }
 
     public boolean isRevoked(String jti) {
         if (jti == null || jti.isBlank()) {
             return false;
         }
-        Instant exp = revokedTokens.get(jti);
-        if (exp == null) {
-            return false;
-        }
-        if (exp.isBefore(Instant.now(clock))) {
-            revokedTokens.remove(jti);
-            return false;
-        }
-        return true;
+        return repository.findById(jti)
+                .map(entry -> entry.getExpiresAt().isAfter(Instant.now(clock)))
+                .orElse(false);
     }
 
+    @Scheduled(fixedDelay = 300_000L)
+    @Transactional
+    public void pruneExpired() {
+        repository.deleteByExpiresAtBefore(Instant.now(clock));
+    }
+
+    @Transactional
     public void clear() {
-        revokedTokens.clear();
-    }
-
-    private void pruneExpired() {
-        Instant now = Instant.now(clock);
-        revokedTokens.entrySet().removeIf(entry -> entry.getValue().isBefore(now));
+        repository.deleteAll();
     }
 }

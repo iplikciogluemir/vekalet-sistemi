@@ -26,8 +26,11 @@
         }
 
         <div class="demo-box">
-          <h3>Hızlı Demo Hesapları (Şifre: <code class="mono">Demo1234!</code>)</h3>
-          <div class="demo-pills">
+          <h3>Lokal Geliştirme Demo Hesapları (Şifre: <code class="mono">Demo1234!</code>)</h3>
+          <div class="demo-pills demo-4">
+            <button type="button" class="pill adm" (click)="fillDemo('admin')">
+              <strong>admin</strong><span>ADMIN · Rol & Hesap</span>
+            </button>
             <button type="button" class="pill tl" (click)="fillDemo('tl')">
               <strong>tl</strong><span>TEAM_LEAD · Vekalet Veren</span>
             </button>
@@ -97,22 +100,17 @@
               E-posta
               <input name="email" type="email" [(ngModel)]="registerForm.email" required placeholder="deniz@firma.com" />
             </label>
-            <div class="two-col">
-              <label>
-                Rol
-                <select name="role" [(ngModel)]="registerForm.role">
-                  <option value="TEAM_LEAD">TEAM_LEAD</option>
-                  <option value="PO">PO</option>
-                  <option value="USER">USER</option>
-                </select>
-              </label>
-              <label>
-                Şifre (min 6)
-                <input name="regPassword" type="password" [(ngModel)]="registerForm.password" required minlength="6" />
-              </label>
-            </div>
+            <label>
+              Şifre (min 8 karakter)
+              <input name="regPassword" type="password" [(ngModel)]="registerForm.password" required minlength="8" />
+            </label>
+            <small class="hint">
+              Güvenlik gereği public kayıtlar sabit <strong class="mono">USER</strong> rolüyle açılır.
+              <code class="mono">TEAM_LEAD</code> veya <code class="mono">PO</code> yetkisi yalnızca
+              <code class="mono">ADMIN</code> tarafından atanabilir.
+            </small>
             <button type="submit" class="btn-primary" [disabled]="busy()">
-              {{ busy() ? 'Oluşturuluyor...' : 'H2 + Neo4j Person Olarak Kaydet' }}
+              {{ busy() ? 'Oluşturuluyor...' : 'USER Olarak Kaydet (DB + Outbox)' }}
             </button>
           </form>
         }
@@ -181,6 +179,82 @@
           <small>Logstash JSON akışı</small>
         </article>
       </section>
+
+      <!-- ADMIN PROVISIONING & RECONCILIATION -->
+      @if (isAdmin()) {
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2>Yönetim: Rol Atama, Hesap Durumu &amp; Neo4j Outbox Uzlaştırma</h2>
+              <p>Rol değişikliği veya zorunlu çıkış <code class="mono">authzVersion</code> artırarak eski JWT'leri anında geçersiz kılar.</p>
+            </div>
+            <button type="button" class="btn-secondary" (click)="adminReconcile()" [disabled]="busy()">
+              Neo4j Projection Uzlaştır
+            </button>
+          </div>
+
+          <form (ngSubmit)="submitAdminRoleChange()" class="admin-role-form">
+            <select name="adminTargetUser" [(ngModel)]="adminRoleForm.userId" required>
+              @for (u of users(); track u.id) {
+                @if (u.id !== currentUser()?.id) {
+                  <option [ngValue]="u.id">#{{ u.id }} · {{ u.username }} [{{ u.role }}]</option>
+                }
+              }
+            </select>
+            <select name="adminNewRole" [(ngModel)]="adminRoleForm.role">
+              <option value="USER">USER</option>
+              <option value="PO">PO</option>
+              <option value="TEAM_LEAD">TEAM_LEAD</option>
+              <option value="ADMIN">ADMIN</option>
+            </select>
+            <input name="adminReason" [(ngModel)]="adminRoleForm.reason" placeholder="Değişiklik gerekçesi" />
+            <button type="submit" class="btn-primary" [disabled]="busy()">Rolü Güncelle</button>
+          </form>
+
+          <div class="table-wrap" style="margin-top: 14px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Kullanıcı</th>
+                  <th>Rol</th>
+                  <th>Durum</th>
+                  <th>Authz Ver.</th>
+                  <th>Yönetim İşlemleri</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (u of users(); track u.id) {
+                  <tr>
+                    <td>
+                      <strong>{{ u.fullName }}</strong>
+                      <small class="mono block">{{ u.username }} (#{{ u.id }})</small>
+                    </td>
+                    <td><span class="role-tag" [class]="u.role.toLowerCase()">{{ u.role }}</span></td>
+                    <td>
+                      <span class="badge" [class.active]="u.enabled" [class.revoked]="!u.enabled">
+                        {{ u.enabled ? 'AKTİF' : 'PASİF' }}
+                      </span>
+                    </td>
+                    <td class="mono">v{{ u.authzVersion }}</td>
+                    <td>
+                      @if (u.id !== currentUser()?.id) {
+                        <div class="confirm-inline">
+                          <button type="button" class="btn-mini cancel" (click)="adminForceLogout(u)">Force Logout</button>
+                          <button type="button" class="btn-mini" (click)="adminToggleEnabled(u)">
+                            {{ u.enabled ? 'Devre Dışı Bırak' : 'Aktifleştir' }}
+                          </button>
+                        </div>
+                      } @else {
+                        <span class="muted">Mevcut oturum</span>
+                      }
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        </section>
+      }
 
       <!-- INTERACTIVE GRAPH -->
       <section class="card">

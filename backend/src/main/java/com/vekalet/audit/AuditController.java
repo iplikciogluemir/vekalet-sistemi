@@ -12,7 +12,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/audit")
-@Tag(name = "Denetim (ELK Audit)", description = "Logstash uzerinden ELK'ye akan canli denetim olaylari")
+@Tag(name = "Denetim (Kalici Audit + ELK)", description = "Kalici iliskisel veritabanindan okunan ve ELK'ye akan denetim olaylari")
 public class AuditController {
 
     private final AuditService auditService;
@@ -23,12 +23,16 @@ public class AuditController {
 
     @GetMapping("/recent")
     @Operation(
-            summary = "Son denetim kayitlari",
-            description = "TEAM_LEAD tum sistem olaylarini, diger roller yalnizca kendilerini ilgilendiren kayitlari gorur"
+            summary = "Kalici denetim kayitlari (sayfali)",
+            description = "ADMIN/TEAM_LEAD tum sistem olaylarini, diger roller yalnizca kendilerini ilgilendiren kayitlari gorur"
     )
-    public List<AuditEvent> recent(@RequestParam(defaultValue = "25") int limit, Authentication authentication) {
-        boolean isTeamLead = authentication.getAuthorities().stream()
-                .anyMatch(a -> "ROLE_TEAM_LEAD".equals(a.getAuthority()));
-        return auditService.recent(limit, authentication.getName(), isTeamLead);
+    public List<AuditEvent> recent(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int limit,
+            Authentication authentication
+    ) {
+        boolean canViewAll = authentication.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()) || "ROLE_TEAM_LEAD".equals(a.getAuthority()));
+        return auditService.recent(page, limit, authentication.getName(), canViewAll);
     }
 }
