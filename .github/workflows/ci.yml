@@ -191,9 +191,18 @@ jobs:
           REVOKED_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/auth/me" -H "Authorization: Bearer $PO_TOKEN")
           test "$REVOKED_CODE" = "401"
 
-          # 9) Verify Kibana dashboard & Elasticsearch audit logs
+          # 9) Verify Kibana dashboard & Elasticsearch audit logs (poll until Logstash flushes & ES refreshes)
           curl -sf --retry 40 --retry-delay 5 --retry-all-errors http://127.0.0.1:5601/api/saved_objects/dashboard/vekalet-takip > /dev/null
-          curl -sf --retry 25 --retry-delay 5 --retry-all-errors 'http://127.0.0.1:9200/vekalet-logs-*/_search?q=eventType:DELEGATION_REVOKED' | grep -q SUCCESS
+          FOUND_ELK=0
+          for i in $(seq 1 30); do
+            if curl -sf 'http://127.0.0.1:9200/vekalet-logs-*/_search?q=eventType:DELEGATION_REVOKED' | grep -q SUCCESS; then
+              FOUND_ELK=1
+              echo "[OK] DELEGATION_REVOKED audit event indexed in Elasticsearch (attempt $i)."
+              break
+            fi
+            sleep 2
+          done
+          test "$FOUND_ELK" = "1"
 
       - name: Dump Logs on Failure
         if: failure()
