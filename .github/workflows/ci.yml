@@ -28,7 +28,7 @@ jobs:
       neo4j:
         image: neo4j:5.26-community
         env:
-          NEO4J_AUTH: neo4j/vekalet123
+          NEO4J_AUTH: neo4j/vekalet123 #gitleaks:allow
         ports:
           - 7687:7687
         options: >-
@@ -71,10 +71,11 @@ jobs:
       - name: Validate Compose Profiles
         run: |
           docker compose config -q
-          JWT_SECRET=ci-placeholder-secret-at-least-32-chars \
-          NEO4J_USER=neo4j NEO4J_PASSWORD=ci-pass \
-          ELASTIC_PASSWORD=ci-es KIBANA_SYSTEM_PASSWORD=ci-kb \
-          DB_URL=jdbc:postgresql://db:5432/v DB_USER=u DB_PASSWORD=p \
+          DUMMY_SECRET="$(openssl rand -hex 24)"
+          JWT_SECRET="$DUMMY_SECRET" \
+          NEO4J_USER=neo4j NEO4J_PASSWORD="$DUMMY_SECRET" \
+          ELASTIC_PASSWORD="$DUMMY_SECRET" KIBANA_SYSTEM_PASSWORD="$DUMMY_SECRET" \
+          DB_URL=jdbc:postgresql://db:5432/v DB_USER=u DB_PASSWORD="$DUMMY_SECRET" \
           CORS_ALLOWED_ORIGINS=https://example.com \
           docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
 

@@ -1,0 +1,13 @@
+title = "vekalet-sistemi gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Allow placeholder CHANGE_ME values in .env.example only"
+paths = [
+  '''^\.env\.example$'''
+]
+regexes = [
+  '''CHANGE_ME_[A-Z0-9_]+'''
+]
