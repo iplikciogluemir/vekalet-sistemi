@@ -8,7 +8,7 @@
     "test": "node --test environment.spec.mjs"
   },
   "dependencies": {
-    "@angular/common": "^20.0.0",
+    "@angular/common": "^22.3.4",
     "@angular/compiler": "^20.0.0",
     "@angular/core": "^20.0.0",
     "@angular/forms": "^20.0.0",
