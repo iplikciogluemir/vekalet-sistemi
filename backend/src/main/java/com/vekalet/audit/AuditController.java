@@ -2,6 +2,10 @@ package com.vekalet.audit;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -12,7 +16,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/audit")
-@Tag(name = "Denetim (Kalici Audit + ELK)", description = "Kalici iliskisel veritabanindan okunan ve ELK'ye akan denetim olaylari")
+@Tag(name = "Denetim (Kalici Audit + ELK)", description = "Organizasyon kapsamli kalici denetim arama ve CSV disa aktarma")
 public class AuditController {
 
     private final AuditService auditService;
@@ -22,17 +26,31 @@ public class AuditController {
     }
 
     @GetMapping("/recent")
-    @Operation(
-            summary = "Kalici denetim kayitlari (sayfali)",
-            description = "ADMIN/TEAM_LEAD tum sistem olaylarini, diger roller yalnizca kendilerini ilgilendiren kayitlari gorur"
-    )
+    @Operation(summary = "Kalici denetim kayitlarini ara ve listele (sayfali + filtreli)")
     public List<AuditEvent> recent(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "25") int limit,
+            @RequestParam(required = false) AuditEventType eventType,
+            @RequestParam(required = false) String outcome,
+            @RequestParam(required = false) String actor,
             Authentication authentication
     ) {
-        boolean canViewAll = authentication.getAuthorities().stream()
-                .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()) || "ROLE_TEAM_LEAD".equals(a.getAuthority()));
-        return auditService.recent(page, limit, authentication.getName(), canViewAll);
+        return auditService.search(authentication.getName(), page, limit, eventType, outcome, actor);
+    }
+
+    @GetMapping(value = "/export", produces = "text/csv")
+    @PreAuthorize("hasAnyRole('ADMIN','TEAM_LEAD')")
+    @Operation(summary = "Denetim kayitlarini CSV olarak disa aktar (ADMIN/TEAM_LEAD, denetimli)")
+    public ResponseEntity<String> exportCsv(
+            @RequestParam(required = false) AuditEventType eventType,
+            @RequestParam(required = false) String outcome,
+            @RequestParam(required = false) String actor,
+            Authentication authentication
+    ) {
+        String csv = auditService.exportCsv(authentication.getName(), eventType, outcome, actor);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"vekalet-audit-export.csv\"")
+                .contentType(MediaType.parseMediaType("text/csv; charset=UTF-8"))
+                .body(csv);
     }
 }

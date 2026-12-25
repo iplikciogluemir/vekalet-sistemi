@@ -16,6 +16,9 @@ public class DelegationEntity {
     @Column(length = 36)
     private String id;
 
+    @Column(name = "organization_id", nullable = false)
+    private Long organizationId;
+
     @Column(name = "grantor_id", nullable = false)
     private Long grantorId;
 
@@ -33,6 +36,18 @@ public class DelegationEntity {
 
     @Column(nullable = false, length = 24)
     private String status;
+
+    @Column(name = "approval_status", nullable = false, length = 24)
+    private String approvalStatus;
+
+    @Column(name = "approver_id")
+    private Long approverId;
+
+    @Column(name = "decided_at")
+    private LocalDateTime decidedAt;
+
+    @Column(name = "rejection_reason", length = 250)
+    private String rejectionReason;
 
     @Column(name = "revoke_reason", length = 250)
     private String revokeReason;
@@ -52,21 +67,40 @@ public class DelegationEntity {
 
     public DelegationEntity(
             String id,
+            Long organizationId,
             Long grantorId,
             Long delegateId,
             LocalDateTime startDate,
             LocalDateTime endDate,
             String reason,
+            String approvalStatus,
             LocalDateTime createdAt
     ) {
         this.id = id;
+        this.organizationId = organizationId;
         this.grantorId = grantorId;
         this.delegateId = delegateId;
         this.startDate = startDate;
         this.endDate = endDate;
         this.reason = reason;
         this.status = "ACTIVE";
+        this.approvalStatus = approvalStatus;
         this.createdAt = createdAt;
+    }
+
+    public void approve(Long approverId, LocalDateTime decidedAt) {
+        this.approvalStatus = "APPROVED";
+        this.approverId = approverId;
+        this.decidedAt = decidedAt;
+        this.rejectionReason = null;
+    }
+
+    public void reject(Long approverId, LocalDateTime decidedAt, String rejectionReason) {
+        this.approvalStatus = "REJECTED";
+        this.status = "REJECTED";
+        this.approverId = approverId;
+        this.decidedAt = decidedAt;
+        this.rejectionReason = rejectionReason;
     }
 
     public void revoke(LocalDateTime revokedAt, String revokeReason) {
@@ -77,6 +111,10 @@ public class DelegationEntity {
 
     public String getId() {
         return id;
+    }
+
+    public Long getOrganizationId() {
+        return organizationId;
     }
 
     public Long getGrantorId() {
@@ -101,6 +139,22 @@ public class DelegationEntity {
 
     public String getStatus() {
         return status;
+    }
+
+    public String getApprovalStatus() {
+        return approvalStatus;
+    }
+
+    public Long getApproverId() {
+        return approverId;
+    }
+
+    public LocalDateTime getDecidedAt() {
+        return decidedAt;
+    }
+
+    public String getRejectionReason() {
+        return rejectionReason;
     }
 
     public String getRevokeReason() {

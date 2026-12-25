@@ -36,6 +36,12 @@ public class OutboxEventEntity {
     @Column(name = "next_attempt_at", nullable = false)
     private Instant nextAttemptAt;
 
+    @Column(name = "locked_by", length = 64)
+    private String lockedBy;
+
+    @Column(name = "locked_until")
+    private Instant lockedUntil;
+
     @Column(name = "last_error", length = 512)
     private String lastError;
 
@@ -67,14 +73,23 @@ public class OutboxEventEntity {
         this.createdAt = createdAt;
     }
 
+    public void claimLease(String workerId, Instant leaseUntil) {
+        this.lockedBy = workerId;
+        this.lockedUntil = leaseUntil;
+    }
+
     public void markProcessed(Instant processedAt) {
         this.status = "PROCESSED";
         this.processedAt = processedAt;
+        this.lockedBy = null;
+        this.lockedUntil = null;
         this.lastError = null;
     }
 
     public void markRetry(Instant now, String errorMessage, int maxRetries) {
         this.retryCount++;
+        this.lockedBy = null;
+        this.lockedUntil = null;
         this.lastError = errorMessage != null && errorMessage.length() > 500
                 ? errorMessage.substring(0, 500)
                 : errorMessage;
@@ -84,6 +99,15 @@ public class OutboxEventEntity {
             long backoffSeconds = Math.min(300L, (long) Math.pow(2, this.retryCount));
             this.nextAttemptAt = now.plusSeconds(backoffSeconds);
         }
+    }
+
+    public void resetForReplay(Instant now) {
+        this.status = "PENDING";
+        this.retryCount = 0;
+        this.nextAttemptAt = now;
+        this.lockedBy = null;
+        this.lockedUntil = null;
+        this.lastError = null;
     }
 
     public String getId() {
@@ -116,6 +140,14 @@ public class OutboxEventEntity {
 
     public Instant getNextAttemptAt() {
         return nextAttemptAt;
+    }
+
+    public String getLockedBy() {
+        return lockedBy;
+    }
+
+    public Instant getLockedUntil() {
+        return lockedUntil;
     }
 
     public String getLastError() {

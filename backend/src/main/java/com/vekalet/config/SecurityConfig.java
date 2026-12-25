@@ -76,8 +76,13 @@ public class SecurityConfig {
                             "/api/welcome",
                             "/api/auth/register",
                             "/api/auth/login",
-                            "/actuator/health"
+                            "/api/auth/refresh",
+                            "/api/auth/password-reset/request",
+                            "/api/auth/password-reset/confirm",
+                            "/actuator/health",
+                            "/actuator/health/**"
                     ).permitAll();
+                    auth.requestMatchers("/actuator/prometheus").hasRole("ADMIN");
                     if (h2ConsoleEnabled) {
                         auth.requestMatchers("/h2-console/**").permitAll();
                     }

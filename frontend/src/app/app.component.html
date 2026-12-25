@@ -71,6 +71,10 @@
               Şifre
               <input name="password" type="password" [(ngModel)]="loginForm.password" required placeholder="••••••••" />
             </label>
+            <label>
+              MFA / Kurtarma Kodu (MFA açıksa)
+              <input name="totpCode" [(ngModel)]="loginForm.totpCode" placeholder="123456 (opsiyonel)" />
+            </label>
             <button type="submit" class="btn-primary" [disabled]="busy()">
               {{ busy() ? 'Doğrulanıyor...' : 'JWT ile Giriş Yap' }}
             </button>
@@ -119,7 +123,7 @@
         <div>
           <div class="topbar-title">Merkezi Vekalet Yönetimi</div>
           <div class="topbar-sub mono">
-            Neo4j {{ graph()?.neo4jConnected ? 'BAĞLI' : 'BAĞLANTI BEKLİYOR' }} · Java {{ welcome()?.javaVersion || '25' }}
+            {{ currentOrg()?.name || 'Kurum' }} · Neo4j {{ graph()?.neo4jConnected ? 'BAĞLI' : 'BEKLİYOR' }} · Java {{ welcome()?.javaVersion || '25' }}
           </div>
         </div>
       </div>
@@ -236,6 +240,9 @@
                       @if (u.id !== currentUser()?.id) {
                         <div class="confirm-inline">
                           <button type="button" class="btn-mini cancel" (click)="adminForceLogout(u)">Force Logout</button>
+                          @if (u.mfaEnabled) {
+                            <button type="button" class="btn-mini cancel" (click)="adminResetMfa(u)">MFA Sıfırla</button>
+                          }
                           <button type="button" class="btn-mini" (click)="adminToggleEnabled(u)">
                             {{ u.enabled ? 'Devre Dışı Bırak' : 'Aktifleştir' }}
                           </button>
@@ -408,7 +415,7 @@
               [ngModel]="searchQuery()"
               (ngModelChange)="searchQuery.set($event)" />
             <div class="filter-pills">
-              @for (st of ['ALL', 'ACTIVE', 'SCHEDULED', 'EXPIRED', 'REVOKED']; track st) {
+              @for (st of ['ALL', 'ACTIVE', 'PENDING_APPROVAL', 'SCHEDULED', 'EXPIRED', 'REVOKED', 'REJECTED']; track st) {
                 <button
                   type="button"
                   class="filter-pill"
@@ -454,7 +461,12 @@
                     </span>
                   </td>
                   <td>
-                    @if (canRevoke(d)) {
+                    @if (canApprove(d)) {
+                      <div class="confirm-inline">
+                        <button type="button" class="btn-mini cancel" (click)="approveDelegation(d.delegationId)">Onayla</button>
+                        <button type="button" class="btn-mini" (click)="rejectDelegation(d.delegationId)">Reddet</button>
+                      </div>
+                    } @else if (canRevoke(d)) {
                       @if (pendingRevokeId() === d.delegationId) {
                         <div class="confirm-inline">
                           <button type="button" class="btn-mini confirm" (click)="confirmRevoke(d.delegationId)">Onayla</button>
@@ -478,13 +490,73 @@
         </div>
       </section>
 
+      <!-- ACCOUNT SECURITY: PASSWORD & TOTP MFA -->
+      <section class="main-grid">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>Şifre Değiştirme</h2>
+              <p>Şifre değiştiğinde tüm eski JWT ve refresh oturumları anında iptal edilir.</p>
+            </div>
+          </div>
+          <form (ngSubmit)="submitPasswordChange()" class="form-stack">
+            <label>
+              Mevcut Şifre
+              <input name="curPass" type="password" [(ngModel)]="passwordForm.currentPassword" required />
+            </label>
+            <label>
+              Yeni Şifre (min 8 karakter)
+              <input name="newPass" type="password" [(ngModel)]="passwordForm.newPassword" required minlength="8" />
+            </label>
+            <button type="submit" class="btn-secondary" [disabled]="busy()">Şifreyi Güncelle</button>
+          </form>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>İki Faktörlü Doğrulama (TOTP MFA)</h2>
+              <p>RFC 6238 TOTP ve tek kullanımlık SHA-256 kurtarma kodları.</p>
+            </div>
+            <span class="badge" [class.active]="currentUser()!.mfaEnabled">
+              {{ currentUser()!.mfaEnabled ? 'MFA AKTİF' : 'MFA KAPALI' }}
+            </span>
+          </div>
+          @if (!currentUser()!.mfaEnabled && !mfaSetupData()) {
+            <button type="button" class="btn-primary" (click)="startMfaSetup()" [disabled]="busy()">
+              MFA Kurulumunu Başlat
+            </button>
+          }
+          @if (mfaSetupData(); as setup) {
+            <div class="result-box">
+              <div class="mono" style="word-break: break-all; margin-bottom: 8px;">
+                <strong>Secret:</strong> {{ setup.secret }}
+              </div>
+              <small class="block" style="margin-bottom: 8px;">Kurtarma Kodları (yalnızca bir kez gösterilir):</small>
+              <div class="mono" style="font-size: 11px; margin-bottom: 12px;">
+                {{ setup.recoveryCodes.join(' · ') }}
+              </div>
+              <div class="two-col">
+                <input [(ngModel)]="mfaCodeInput" placeholder="6 haneli TOTP kodu" />
+                <button type="button" class="btn-emerald" (click)="confirmMfaEnable()" [disabled]="busy()">
+                  MFA'yı Etkinleştir
+                </button>
+              </div>
+            </div>
+          }
+        </article>
+      </section>
+
       <!-- LIVE ELK AUDIT STREAM -->
       <section class="card">
         <div class="card-head">
           <div>
-            <h2>Canlı ELK Denetim Akışı (Logback → Logstash → Kibana)</h2>
-            <p>Sistemde gerçekleşen her olay yapılandırılmış JSON olarak Logstash TCP :5050 portuna iletilir.</p>
+            <h2>Canlı ELK Denetim Akışı (Kalıcı DB + Logstash → Kibana)</h2>
+            <p>Sistemde gerçekleşen her olay kalıcı veritabanına yazılır ve yapılandırılmış JSON olarak Logstash TCP :5050 portuna iletilir.</p>
           </div>
+          @if (isAdmin() || isTeamLead()) {
+            <button type="button" class="btn-ghost" (click)="downloadAuditCsv()">CSV Dışa Aktar</button>
+          }
         </div>
         <div class="audit-list">
           @for (ev of auditEvents(); track ev.id) {

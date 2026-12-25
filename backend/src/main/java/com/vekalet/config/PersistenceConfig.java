@@ -12,6 +12,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 @EnableJpaRepositories(
         basePackages = {
                 "com.vekalet.user",
+                "com.vekalet.organization",
                 "com.vekalet.audit",
                 "com.vekalet.config",
                 "com.vekalet.outbox",

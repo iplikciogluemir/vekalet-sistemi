@@ -35,7 +35,11 @@ flowchart LR
     ES --> KB["Kibana\nVekalet Takip Paneli"]
 ```
 
-Detaylı domain karar tablosu, ER + Graph şemaları, Cypher sorguları ve tehdit modeli için [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) dosyasına göz atabilirsiniz.
+Detaylı dokümantasyon seti:
+- [Mimari ve Veri Akışı](docs/ARCHITECTURE.md) · [Veritabanı & Outbox](docs/DATABASE.md) · [API Referansı](docs/API.md)
+- [Güvenlik Mimarisi](docs/SECURITY.md) · [Tehdit Modeli (STRIDE)](docs/THREAT-MODEL.md) · [Test Stratejisi](docs/TESTING.md)
+- [Dağıtım Rehberi](docs/DEPLOYMENT.md) · [Operasyon & Runbook](docs/OPERATIONS.md) · [Yedekleme & Geri Yükleme](docs/BACKUP-RESTORE.md) · [Felaket Kurtarma](docs/DISASTER-RECOVERY.md)
+- [Production Kontrol Listesi](docs/PRODUCTION-CHECKLIST.md) · [Değişiklik Günlüğü](docs/CHANGELOG.md) · [Katkıda Bulunma](docs/CONTRIBUTING.md)
 
 ---
 

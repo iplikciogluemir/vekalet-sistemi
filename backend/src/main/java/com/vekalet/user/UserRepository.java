@@ -12,6 +12,8 @@ import java.util.Optional;
 public interface UserRepository extends JpaRepository<UserEntity, Long> {
     Optional<UserEntity> findByUsernameIgnoreCase(String username);
 
+    Optional<UserEntity> findByEmailIgnoreCase(String email);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT u FROM UserEntity u WHERE u.id = :id")
     Optional<UserEntity> findByIdForUpdate(@Param("id") Long id);
@@ -21,4 +23,6 @@ public interface UserRepository extends JpaRepository<UserEntity, Long> {
     boolean existsByEmailIgnoreCase(String email);
 
     List<UserEntity> findAllByOrderByIdAsc();
+
+    List<UserEntity> findByOrganizationIdOrderByIdAsc(Long organizationId);
 }

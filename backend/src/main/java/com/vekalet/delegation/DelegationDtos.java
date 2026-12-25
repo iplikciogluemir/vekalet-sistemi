@@ -28,6 +28,13 @@ public final class DelegationDtos {
     ) {
     }
 
+    public record RejectDelegationRequest(
+            @NotBlank(message = "Red gerekcesi zorunludur")
+            @Size(max = 250)
+            String reason
+    ) {
+    }
+
     public record DelegationView(
             String delegationId,
             Long fromUserId,
@@ -43,22 +50,71 @@ public final class DelegationDtos {
             String reason,
             String storedStatus,
             String effectiveStatus,
-            LocalDateTime createdAt
+            LocalDateTime createdAt,
+            Long organizationId,
+            String approvalStatus,
+            String approverUsername,
+            LocalDateTime decidedAt,
+            String rejectionReason
     ) {
-        /**
-         * Half-open validity interval [startDate, endDate):
-         *  - referenceTime < startDate  -> SCHEDULED
-         *  - startDate <= referenceTime < endDate -> ACTIVE
-         *  - referenceTime >= endDate   -> EXPIRED
-         */
+        public DelegationView(
+                String delegationId,
+                Long fromUserId,
+                String fromUsername,
+                String fromFullName,
+                String fromRole,
+                Long toUserId,
+                String toUsername,
+                String toFullName,
+                String toRole,
+                LocalDateTime startDate,
+                LocalDateTime endDate,
+                String reason,
+                String storedStatus,
+                String effectiveStatus,
+                LocalDateTime createdAt
+        ) {
+            this(
+                    delegationId, fromUserId, fromUsername, fromFullName, fromRole,
+                    toUserId, toUsername, toFullName, toRole,
+                    startDate, endDate, reason, storedStatus, effectiveStatus, createdAt,
+                    null, "APPROVED", null, null, null
+            );
+        }
+
         public static String computeEffectiveStatus(
                 String storedStatus,
                 LocalDateTime startDate,
                 LocalDateTime endDate,
                 LocalDateTime referenceTime
         ) {
+            return computeEffectiveStatus(storedStatus, "APPROVED", startDate, endDate, referenceTime);
+        }
+
+        /**
+         * Half-open validity interval [startDate, endDate) with approval workflow state:
+         *  - REVOKED -> REVOKED
+         *  - REJECTED -> REJECTED
+         *  - PENDING_APPROVAL -> PENDING_APPROVAL
+         *  - referenceTime < startDate -> SCHEDULED
+         *  - startDate <= referenceTime < endDate -> ACTIVE
+         *  - referenceTime >= endDate -> EXPIRED
+         */
+        public static String computeEffectiveStatus(
+                String storedStatus,
+                String approvalStatus,
+                LocalDateTime startDate,
+                LocalDateTime endDate,
+                LocalDateTime referenceTime
+        ) {
             if ("REVOKED".equalsIgnoreCase(storedStatus)) {
                 return "REVOKED";
+            }
+            if ("REJECTED".equalsIgnoreCase(approvalStatus) || "REJECTED".equalsIgnoreCase(storedStatus)) {
+                return "REJECTED";
+            }
+            if ("PENDING_APPROVAL".equalsIgnoreCase(approvalStatus)) {
+                return "PENDING_APPROVAL";
             }
             if (referenceTime.isBefore(startDate)) {
                 return "SCHEDULED";

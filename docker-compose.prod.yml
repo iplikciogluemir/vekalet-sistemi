@@ -4,6 +4,10 @@
 # Tum parolalar ve JWT_SECRET ortam degiskeninden / secret manager'dan gelmelidir.
 # ==============================================================================
 services:
+  redis:
+    ports: !reset []
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD required}", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+
   postgres:
     image: postgres:17-alpine
     container_name: vekalet-postgres
@@ -78,6 +82,11 @@ services:
       DB_DRIVER: org.postgresql.Driver
       DB_USER: "${DB_USER:?DB_USER required}"
       DB_PASSWORD: "${DB_PASSWORD:?DB_PASSWORD required}"
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?REDIS_PASSWORD required}"
+      REDIS_RATE_LIMIT_ENABLED: "true"
+      REDIS_HEALTH_ENABLED: "true"
       CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:?CORS_ALLOWED_ORIGINS required}"
       TRUSTED_PROXIES: "${TRUSTED_PROXIES:?TRUSTED_PROXIES required}"
       DEMO_SEED_ENABLED: "false"
@@ -85,6 +94,8 @@ services:
       H2_WEB_ALLOW_OTHERS: "false"
       SWAGGER_ENABLED: "false"
     depends_on:
+      redis:
+        condition: service_healthy
       postgres:
         condition: service_healthy
       neo4j:

@@ -3,6 +3,25 @@
 # For production, combine with docker-compose.prod.yml and real secrets via .env
 # ==============================================================================
 services:
+  redis:
+    image: redis:7.4-alpine
+    container_name: vekalet-redis
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    networks:
+      - internal
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
   neo4j:
     image: neo4j:5.26-community
     container_name: vekalet-neo4j
@@ -125,6 +144,10 @@ services:
       NEO4J_URI: bolt://neo4j:7687
       NEO4J_USER: "${NEO4J_USER:-neo4j}"
       NEO4J_PASSWORD: "${NEO4J_PASSWORD:-vekalet123}"
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_RATE_LIMIT_ENABLED: "true"
+      REDIS_HEALTH_ENABLED: "true"
       JWT_SECRET: "${JWT_SECRET:-local-dev-only-change-before-deploy-vekalet-java25-neo4j!}"
       JWT_EXPIRATION_MINUTES: "${JWT_EXPIRATION_MINUTES:-60}"
       LOGSTASH_HOST: logstash
@@ -143,6 +166,8 @@ services:
         limits:
           memory: 768M
     depends_on:
+      redis:
+        condition: service_healthy
       neo4j:
         condition: service_healthy
       logstash:

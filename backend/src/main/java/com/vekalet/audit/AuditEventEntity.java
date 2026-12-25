@@ -17,6 +17,9 @@ public class AuditEventEntity {
     @Column(length = 36)
     private String id;
 
+    @Column(name = "organization_id")
+    private Long organizationId;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "event_type", nullable = false, length = 48)
     private AuditEventType eventType;
@@ -50,6 +53,7 @@ public class AuditEventEntity {
 
     public AuditEventEntity(
             String id,
+            Long organizationId,
             AuditEventType eventType,
             String outcome,
             String actorUsername,
@@ -61,6 +65,7 @@ public class AuditEventEntity {
             Instant createdAt
     ) {
         this.id = id;
+        this.organizationId = organizationId;
         this.eventType = eventType;
         this.outcome = outcome;
         this.actorUsername = actorUsername;
@@ -74,6 +79,10 @@ public class AuditEventEntity {
 
     public String getId() {
         return id;
+    }
+
+    public Long getOrganizationId() {
+        return organizationId;
     }
 
     public AuditEventType getEventType() {

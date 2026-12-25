@@ -13,7 +13,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/users")
-@Tag(name = "Kullanicilar", description = "Sistemdeki kullanicilar ve rolleri (en az yetki prensibi)")
+@Tag(name = "Kullanicilar", description = "Organizasyon izolasyonlu kullanici dizini (en az yetki prensibi)")
 public class UserController {
 
     private final UserService userService;
@@ -25,20 +25,15 @@ public class UserController {
     @GetMapping
     @Operation(
             summary = "Yetkili kullanici listesi",
-            description = "ADMIN ve TEAM_LEAD tum ekip uyelerini, diger roller yalnizca kendi kaydini goruntuler"
+            description = "ADMIN tum kullanicilari, TEAM_LEAD yalnizca kendi organizasyonunu, diger roller sadece kendisini gorur"
     )
     public List<UserSummary> listAll(Authentication authentication) {
-        return userService.listForViewer(authentication.getName(), canViewDirectory(authentication));
+        return userService.listForViewer(authentication.getName());
     }
 
     @GetMapping("/{id}")
     @Operation(summary = "ID ile kullanici getir")
     public UserSummary getById(@PathVariable Long id, Authentication authentication) {
-        return userService.getByIdForViewer(id, authentication.getName(), canViewDirectory(authentication));
-    }
-
-    private static boolean canViewDirectory(Authentication auth) {
-        return auth.getAuthorities().stream()
-                .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()) || "ROLE_TEAM_LEAD".equals(a.getAuthority()));
+        return userService.getByIdForViewer(id, authentication.getName());
     }
 }

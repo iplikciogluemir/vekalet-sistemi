@@ -10,6 +10,8 @@ import {
   AuthorityCheckResponse,
   DelegationView,
   GraphSnapshot,
+  MfaSetupResponse,
+  OrganizationSummary,
   ProtectedActionResponse,
   RoleName,
   UserSummary,
@@ -17,6 +19,7 @@ import {
 } from './models';
 
 const TOKEN_KEY = 'vekalet_jwt_session';
+const REFRESH_KEY = 'vekalet_refresh_session';
 
 @Component({
   selector: 'app-root',
@@ -32,7 +35,10 @@ export class AppComponent implements OnInit {
   // Auth & Welcome state (sessionStorage reduces cross-session token persistence)
   readonly welcome = signal<WelcomeInfo | null>(null);
   readonly token = signal<string | null>(sessionStorage.getItem(TOKEN_KEY));
+  readonly refreshToken = signal<string | null>(sessionStorage.getItem(REFRESH_KEY));
   readonly currentUser = signal<UserSummary | null>(null);
+  readonly currentOrg = signal<OrganizationSummary | null>(null);
+  readonly mfaSetupData = signal<MfaSetupResponse | null>(null);
   readonly authTab = signal<'login' | 'register'>('login');
   readonly busy = signal(false);
 
@@ -48,7 +54,7 @@ export class AppComponent implements OnInit {
   readonly protectedResult = signal<ProtectedActionResponse | null>(null);
 
   // Filters & inline revocation confirmation
-  readonly statusFilter = signal<'ALL' | 'ACTIVE' | 'SCHEDULED' | 'EXPIRED' | 'REVOKED'>('ALL');
+  readonly statusFilter = signal<'ALL' | 'ACTIVE' | 'PENDING_APPROVAL' | 'SCHEDULED' | 'EXPIRED' | 'REVOKED' | 'REJECTED'>('ALL');
   readonly searchQuery = signal('');
   readonly pendingRevokeId = signal<string | null>(null);
 
@@ -81,7 +87,15 @@ export class AppComponent implements OnInit {
   loginForm = {
     username: environment.defaultDemoUsername,
     password: environment.defaultDemoPassword,
+    totpCode: '',
   };
+
+  passwordForm = {
+    currentPassword: '',
+    newPassword: '',
+  };
+
+  mfaCodeInput = '';
   registerForm = {
     username: '',
     firstName: '',
@@ -136,16 +150,21 @@ export class AppComponent implements OnInit {
   fillDemo(username: string): void {
     if (!environment.showDemoCredentials) return;
     this.authTab.set('login');
-    this.loginForm = { username, password: environment.defaultDemoPassword };
+    this.loginForm = { username, password: environment.defaultDemoPassword, totpCode: '' };
   }
 
   submitLogin(): void {
     if (this.busy()) return;
     this.busy.set(true);
     this.feedback.set(null);
-    this.api.login(this.loginForm).subscribe({
+    const payload = {
+      username: this.loginForm.username,
+      password: this.loginForm.password,
+      totpCode: this.loginForm.totpCode?.trim() || undefined,
+    };
+    this.api.login(payload).subscribe({
       next: (res) => {
-        this.saveSession(res.token, res.user);
+        this.saveSession(res.token, res.refreshToken, res.user);
         this.showMessage('success', `Hoş geldin, ${res.user.fullName} (${res.user.role})`);
         this.refreshDashboard();
       },
@@ -162,10 +181,10 @@ export class AppComponent implements OnInit {
     this.feedback.set(null);
     this.api.register(this.registerForm).subscribe({
       next: (res) => {
-        this.saveSession(res.token, res.user);
+        this.saveSession(res.token, res.refreshToken, res.user);
         this.showMessage(
           'success',
-          `${res.user.fullName} H2 veritabanına ve Neo4j (:Person) düğümüne (#${res.user.id}) kaydedildi.`
+          `${res.user.fullName} USER rolüyle kaydedildi ve Neo4j projection outbox'a eklendi (#${res.user.id}).`
         );
         this.refreshDashboard();
       },
@@ -194,12 +213,14 @@ export class AppComponent implements OnInit {
     this.busy.set(true);
 
     forkJoin({
+      org: this.api.currentOrganization(jwt),
       users: this.api.listUsers(jwt),
       delegations: this.api.listDelegations(jwt),
       graph: this.api.graphSnapshot(jwt),
       audit: this.api.recentAudit(jwt, 20),
     }).subscribe({
-      next: ({ users, delegations, graph, audit }) => {
+      next: ({ org, users, delegations, graph, audit }) => {
+        this.currentOrg.set(org);
         this.users.set(users);
         this.delegations.set(delegations);
         this.graph.set(graph);
@@ -412,6 +433,134 @@ export class AppComponent implements OnInit {
     });
   }
 
+  canApprove(delegation: DelegationView): boolean {
+    const me = this.currentUser();
+    return Boolean(
+      me &&
+      (me.role === 'ADMIN' || me.role === 'TEAM_LEAD') &&
+      delegation.approvalStatus === 'PENDING_APPROVAL' &&
+      delegation.fromUserId !== me.id
+    );
+  }
+
+  approveDelegation(delegationId: string): void {
+    const jwt = this.token();
+    if (!jwt || this.busy()) return;
+    this.busy.set(true);
+    this.api.approveDelegation(jwt, delegationId).subscribe({
+      next: () => {
+        this.showMessage('success', 'Vekalet talebi onaylandı ve Neo4j projection oluşturuldu.');
+        this.refreshDashboard();
+      },
+      error: (err) => {
+        this.busy.set(false);
+        this.handleApiError(err, 'Vekalet onaylanamadı.');
+      },
+    });
+  }
+
+  rejectDelegation(delegationId: string): void {
+    const jwt = this.token();
+    if (!jwt || this.busy()) return;
+    this.busy.set(true);
+    this.api.rejectDelegation(jwt, delegationId, 'Onaylayici tarafindan reddedildi').subscribe({
+      next: () => {
+        this.showMessage('success', 'Vekalet talebi reddedildi.');
+        this.refreshDashboard();
+      },
+      error: (err) => {
+        this.busy.set(false);
+        this.handleApiError(err, 'Vekalet reddedilemedi.');
+      },
+    });
+  }
+
+  submitPasswordChange(): void {
+    const jwt = this.token();
+    if (!jwt || this.busy()) return;
+    this.busy.set(true);
+    this.api.changePassword(jwt, this.passwordForm.currentPassword, this.passwordForm.newPassword).subscribe({
+      next: () => {
+        this.passwordForm = { currentPassword: '', newPassword: '' };
+        this.busy.set(false);
+        this.clearClientSession('Şifreniz güncellendi; güvenlik gereği yeni şifrenizle tekrar giriş yapın.');
+      },
+      error: (err) => {
+        this.busy.set(false);
+        this.handleApiError(err, 'Şifre değiştirilemedi.');
+      },
+    });
+  }
+
+  startMfaSetup(): void {
+    const jwt = this.token();
+    if (!jwt || this.busy()) return;
+    this.busy.set(true);
+    this.api.setupMfa(jwt).subscribe({
+      next: (data) => {
+        this.mfaSetupData.set(data);
+        this.busy.set(false);
+      },
+      error: (err) => {
+        this.busy.set(false);
+        this.handleApiError(err, 'MFA kurulumu başlatılamadı.');
+      },
+    });
+  }
+
+  confirmMfaEnable(): void {
+    const jwt = this.token();
+    if (!jwt || this.busy() || !this.mfaCodeInput.trim()) return;
+    this.busy.set(true);
+    this.api.enableMfa(jwt, this.mfaCodeInput.trim()).subscribe({
+      next: (updated) => {
+        this.currentUser.set(updated);
+        this.mfaSetupData.set(null);
+        this.mfaCodeInput = '';
+        this.busy.set(false);
+        this.showMessage('success', 'TOTP MFA hesabınızda etkinleştirildi.');
+      },
+      error: (err) => {
+        this.busy.set(false);
+        this.handleApiError(err, 'TOTP kodu doğrulanamadı.');
+      },
+    });
+  }
+
+  downloadAuditCsv(): void {
+    const jwt = this.token();
+    if (!jwt || this.busy()) return;
+    this.api.exportAuditCsv(jwt).subscribe({
+      next: (csv) => {
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'vekalet-audit-export.csv';
+        a.click();
+        URL.revokeObjectURL(url);
+        this.reloadAuditOnly();
+      },
+      error: (err) => this.handleApiError(err, 'CSV dışa aktarma başarısız.'),
+    });
+  }
+
+  adminResetMfa(user: UserSummary): void {
+    const jwt = this.token();
+    if (!jwt || this.busy()) return;
+    this.busy.set(true);
+    this.api.adminResetMfa(jwt, user.id).subscribe({
+      next: () => {
+        this.showMessage('success', `${user.username} için MFA sıfırlandı.`);
+        this.refreshDashboard();
+      },
+      error: (err) => {
+        this.busy.set(false);
+        this.handleApiError(err, 'MFA sıfırlanamadı.');
+      },
+    });
+  }
+
   private reloadAuditOnly(): void {
     const jwt = this.token();
     if (!jwt) return;
@@ -420,16 +569,22 @@ export class AppComponent implements OnInit {
     });
   }
 
-  private saveSession(jwt: string, user: UserSummary): void {
+  private saveSession(jwt: string, refresh: string, user: UserSummary): void {
     sessionStorage.setItem(TOKEN_KEY, jwt);
+    if (refresh) sessionStorage.setItem(REFRESH_KEY, refresh);
     this.token.set(jwt);
+    this.refreshToken.set(refresh || null);
     this.currentUser.set(user);
   }
 
   private clearClientSession(notice?: string): void {
     sessionStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem(REFRESH_KEY);
     this.token.set(null);
+    this.refreshToken.set(null);
     this.currentUser.set(null);
+    this.currentOrg.set(null);
+    this.mfaSetupData.set(null);
     this.users.set([]);
     this.delegations.set([]);
     this.graph.set(null);

@@ -5,12 +5,15 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -66,6 +69,30 @@ public class GlobalExceptionHandler {
                 "Bagimli veri servisi gecici olarak kullanilamiyor. Yetki kontrolu guvenli olarak reddedildi."
         );
         detail.setTitle("Servis Kullanilamiyor");
+        return enrich(detail);
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ProblemDetail handleMethodNotSupported(HttpRequestMethodNotSupportedException ex) {
+        ProblemDetail detail = ProblemDetail.forStatusAndDetail(
+                HttpStatus.METHOD_NOT_ALLOWED, "Bu endpoint icin '" + ex.getMethod() + "' HTTP metodu desteklenmiyor.");
+        detail.setTitle("Metod Desteklenmiyor");
+        return enrich(detail);
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ProblemDetail handleUnreadableBody(HttpMessageNotReadableException ex) {
+        ProblemDetail detail = ProblemDetail.forStatusAndDetail(
+                HttpStatus.BAD_REQUEST, "Istek govdesi gecersiz veya eksik JSON formatinda.");
+        detail.setTitle("Gecersiz Istek Govdesi");
+        return enrich(detail);
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ProblemDetail handleNotFound(NoResourceFoundException ex) {
+        ProblemDetail detail = ProblemDetail.forStatusAndDetail(
+                HttpStatus.NOT_FOUND, "Istenen kaynak bulunamadi.");
+        detail.setTitle("Kaynak Bulunamadi");
         return enrich(detail);
     }
 

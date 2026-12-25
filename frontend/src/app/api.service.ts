@@ -9,6 +9,8 @@ import {
   DelegationView,
   GraphSnapshot,
   LoginRequest,
+  MfaSetupResponse,
+  OrganizationSummary,
   ProtectedActionResponse,
   RegisterRequest,
   UserSummary,
@@ -36,28 +38,50 @@ export class ApiService {
     return this.http.post<AuthResponse>(`${this.base}/auth/register`, payload);
   }
 
+  refresh(refreshToken: string): Observable<AuthResponse> {
+    return this.http.post<AuthResponse>(`${this.base}/auth/refresh`, { refreshToken });
+  }
+
   logout(token: string): Observable<void> {
-    return this.http.post<void>(`${this.base}/auth/logout`, {}, {
-      headers: this.authHeaders(token),
-    });
+    return this.http.post<void>(`${this.base}/auth/logout`, {}, { headers: this.authHeaders(token) });
+  }
+
+  changePassword(token: string, currentPassword: string, newPassword: string): Observable<void> {
+    return this.http.post<void>(
+      `${this.base}/auth/change-password`,
+      { currentPassword, newPassword },
+      { headers: this.authHeaders(token) }
+    );
+  }
+
+  setupMfa(token: string): Observable<MfaSetupResponse> {
+    return this.http.post<MfaSetupResponse>(`${this.base}/auth/mfa/setup`, {}, { headers: this.authHeaders(token) });
+  }
+
+  enableMfa(token: string, totpCode: string): Observable<UserSummary> {
+    return this.http.post<UserSummary>(
+      `${this.base}/auth/mfa/enable`,
+      { totpCode },
+      { headers: this.authHeaders(token) }
+    );
   }
 
   me(token: string): Observable<UserSummary> {
-    return this.http.get<UserSummary>(`${this.base}/auth/me`, {
+    return this.http.get<UserSummary>(`${this.base}/auth/me`, { headers: this.authHeaders(token) });
+  }
+
+  currentOrganization(token: string): Observable<OrganizationSummary> {
+    return this.http.get<OrganizationSummary>(`${this.base}/organizations/current`, {
       headers: this.authHeaders(token),
     });
   }
 
   listUsers(token: string): Observable<UserSummary[]> {
-    return this.http.get<UserSummary[]>(`${this.base}/users`, {
-      headers: this.authHeaders(token),
-    });
+    return this.http.get<UserSummary[]>(`${this.base}/users`, { headers: this.authHeaders(token) });
   }
 
   listDelegations(token: string): Observable<DelegationView[]> {
-    return this.http.get<DelegationView[]>(`${this.base}/delegations`, {
-      headers: this.authHeaders(token),
-    });
+    return this.http.get<DelegationView[]>(`${this.base}/delegations`, { headers: this.authHeaders(token) });
   }
 
   createDelegation(token: string, payload: CreateDelegationRequest): Observable<DelegationView> {
@@ -66,11 +90,25 @@ export class ApiService {
     });
   }
 
+  approveDelegation(token: string, delegationId: string): Observable<DelegationView> {
+    return this.http.post<DelegationView>(
+      `${this.base}/delegations/${delegationId}/approve`,
+      {},
+      { headers: this.authHeaders(token) }
+    );
+  }
+
+  rejectDelegation(token: string, delegationId: string, reason: string): Observable<DelegationView> {
+    return this.http.post<DelegationView>(
+      `${this.base}/delegations/${delegationId}/reject`,
+      { reason },
+      { headers: this.authHeaders(token) }
+    );
+  }
+
   revokeDelegation(token: string, delegationId: string, reason?: string): Observable<DelegationView> {
     let params = new HttpParams();
-    if (reason) {
-      params = params.set('reason', reason);
-    }
+    if (reason) params = params.set('reason', reason);
     return this.http.delete<DelegationView>(`${this.base}/delegations/${delegationId}`, {
       headers: this.authHeaders(token),
       params,
@@ -79,12 +117,8 @@ export class ApiService {
 
   checkAuthority(token: string, userId?: number, at?: string): Observable<AuthorityCheckResponse> {
     let params = new HttpParams();
-    if (userId != null) {
-      params = params.set('userId', String(userId));
-    }
-    if (at) {
-      params = params.set('at', at);
-    }
+    if (userId != null) params = params.set('userId', String(userId));
+    if (at) params = params.set('at', at);
     return this.http.get<AuthorityCheckResponse>(`${this.base}/delegations/check`, {
       headers: this.authHeaders(token),
       params,
@@ -92,9 +126,7 @@ export class ApiService {
   }
 
   graphSnapshot(token: string): Observable<GraphSnapshot> {
-    return this.http.get<GraphSnapshot>(`${this.base}/delegations/graph`, {
-      headers: this.authHeaders(token),
-    });
+    return this.http.get<GraphSnapshot>(`${this.base}/delegations/graph`, { headers: this.authHeaders(token) });
   }
 
   executeProtectedAction(
@@ -113,6 +145,13 @@ export class ApiService {
     return this.http.get<AuditEvent[]>(`${this.base}/audit/recent`, {
       headers: this.authHeaders(token),
       params: new HttpParams().set('limit', String(limit)),
+    });
+  }
+
+  exportAuditCsv(token: string): Observable<string> {
+    return this.http.get(`${this.base}/audit/export`, {
+      headers: this.authHeaders(token),
+      responseType: 'text',
     });
   }
 
@@ -135,6 +174,14 @@ export class ApiService {
   adminForceLogout(token: string, userId: number): Observable<UserSummary> {
     return this.http.post<UserSummary>(
       `${this.base}/admin/users/${userId}/force-logout`,
+      {},
+      { headers: this.authHeaders(token) }
+    );
+  }
+
+  adminResetMfa(token: string, userId: number): Observable<UserSummary> {
+    return this.http.post<UserSummary>(
+      `${this.base}/admin/users/${userId}/mfa-reset`,
       {},
       { headers: this.authHeaders(token) }
     );

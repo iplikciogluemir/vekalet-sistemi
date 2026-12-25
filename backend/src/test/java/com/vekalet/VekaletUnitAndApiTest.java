@@ -11,6 +11,8 @@ import com.vekalet.delegation.DelegationService;
 import com.vekalet.delegation.store.DelegationJpaRepository;
 import com.vekalet.outbox.OutboxEventRepository;
 import com.vekalet.outbox.OutboxProcessor;
+import com.vekalet.user.PasswordResetTokenRepository;
+import com.vekalet.user.RefreshTokenRepository;
 import com.vekalet.user.RoleName;
 import com.vekalet.user.UserEntity;
 import com.vekalet.user.UserRepository;
@@ -88,6 +90,12 @@ class VekaletUnitAndApiTest {
     private TokenRevocationService tokenRevocationService;
 
     @Autowired
+    private RefreshTokenRepository refreshTokenRepository;
+
+    @Autowired
+    private PasswordResetTokenRepository passwordResetTokenRepository;
+
+    @Autowired
     private AuthRateLimiter rateLimiter;
 
     @Autowired
@@ -101,6 +109,8 @@ class VekaletUnitAndApiTest {
         delegationJpaRepository.deleteAll();
         outboxEventRepository.deleteAll();
         auditEventRepository.deleteAll();
+        refreshTokenRepository.deleteAll();
+        passwordResetTokenRepository.deleteAll();
         tokenRevocationService.clear();
         userRepository.deleteAll();
         graphGateway.clear();

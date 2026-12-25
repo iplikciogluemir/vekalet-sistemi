@@ -6,7 +6,14 @@ import com.vekalet.config.AuthRateLimiter;
 import com.vekalet.config.ClientIpResolver;
 import com.vekalet.config.TokenRevocationService;
 import com.vekalet.user.UserDtos.AuthResponse;
+import com.vekalet.user.UserDtos.ChangePasswordRequest;
 import com.vekalet.user.UserDtos.LoginRequest;
+import com.vekalet.user.UserDtos.MfaDisableRequest;
+import com.vekalet.user.UserDtos.MfaSetupResponse;
+import com.vekalet.user.UserDtos.MfaVerifyRequest;
+import com.vekalet.user.UserDtos.PasswordResetConfirmRequest;
+import com.vekalet.user.UserDtos.PasswordResetRequest;
+import com.vekalet.user.UserDtos.RefreshRequest;
 import com.vekalet.user.UserDtos.RegisterRequest;
 import com.vekalet.user.UserDtos.UserSummary;
 import io.swagger.v3.oas.annotations.Operation;
@@ -27,7 +34,7 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/auth")
-@Tag(name = "Kimlik Yonetimi", description = "Public USER kaydi, giris, kalici JWT iptali ve oturum islemleri")
+@Tag(name = "Kimlik Yonetimi", description = "Public USER kaydi, giris, refresh token rotasyonu, MFA (TOTP), sifre yonetimi ve kalici JWT iptali")
 public class AuthController {
 
     private final UserService userService;
@@ -52,39 +59,98 @@ public class AuthController {
 
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(
-            summary = "Public kullanici kaydi (sabit USER rolu)",
-            description = "Guvenlik geregi tum public kayitlar USER roluyle olusturulur; yetkili roller ADMIN tarafindan atanir"
-    )
+    @Operation(summary = "Public kullanici kaydi (sabit USER rolu)")
     public AuthResponse register(@Valid @RequestBody RegisterRequest request, HttpServletRequest httpRequest) {
-        rateLimiter.checkAllowed("register:" + clientIpResolver.resolve(httpRequest));
+        rateLimiter.checkAllowed("register", clientIpResolver.resolve(httpRequest), 10, 60);
         return userService.register(request);
     }
 
     @PostMapping("/login")
-    @Operation(summary = "Kullanici girisi", description = "BCrypt dogrulamasi sonrasi authzVersion iceren JWT Bearer token uretir")
+    @Operation(summary = "Kullanici girisi (opsiyonel TOTP MFA kodu ile)")
     public AuthResponse login(@Valid @RequestBody LoginRequest request, HttpServletRequest httpRequest) {
         String ip = clientIpResolver.resolve(httpRequest);
-        rateLimiter.checkAllowed("login:" + ip + ":" + request.username().trim().toLowerCase());
+        String acct = request.username().trim().toLowerCase();
+        rateLimiter.checkAllowed("login-ip", ip, 20, 60);
+        rateLimiter.checkAllowed("login-account", acct, 20, 60);
         return userService.login(request);
+    }
+
+    @PostMapping("/refresh")
+    @Operation(summary = "Refresh token rotasyonu (reuse detection korumali)")
+    public AuthResponse refresh(@Valid @RequestBody RefreshRequest request, HttpServletRequest httpRequest) {
+        rateLimiter.checkAllowed("refresh", clientIpResolver.resolve(httpRequest), 30, 60);
+        return userService.refreshAccessToken(request.refreshToken());
     }
 
     @PostMapping("/logout")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    @Operation(summary = "Oturumu kapat ve tokeni kalici olarak iptal et")
+    @Operation(summary = "Oturumu kapat, access JWT ve refresh tokenlari iptal et")
     public void logout(Authentication authentication) {
         if (authentication != null && authentication.getPrincipal() instanceof Jwt jwt) {
             Number uid = jwt.getClaim("uid");
-            tokenRevocationService.revoke(jwt.getId(), uid != null ? uid.longValue() : null, jwt.getExpiresAt());
+            Long userId = uid != null ? uid.longValue() : null;
+            tokenRevocationService.revoke(jwt.getId(), userId, jwt.getExpiresAt());
+            if (userId != null) {
+                userService.revokeAllRefreshTokensForUser(userId);
+            }
             auditService.record(
                     AuditEventType.USER_LOGOUT,
                     "SUCCESS",
                     authentication.getName(),
                     authentication.getName(),
-                    "Kullanici oturumu kapatildi ve JWT kalici iptal listesine eklendi.",
-                    Map.of("jti", jwt.getId() != null ? jwt.getId() : "none")
+                    "Kullanici oturumu kapatildi, JWT ve refresh tokenlar iptal edildi.",
+                    Map.of("jti", jwt.getId() != null ? jwt.getId() : "none"),
+                    null
             );
         }
+    }
+
+    @PostMapping("/change-password")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Operation(summary = "Sifre degistir (onceki tum oturumlari sonlandirir)")
+    public void changePassword(@Valid @RequestBody ChangePasswordRequest request, Authentication auth) {
+        userService.changePassword(auth.getName(), request);
+    }
+
+    @PostMapping("/password-reset/request")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @Operation(summary = "Sifre sifirlama talebi (hesap numaralandirmasina karsi genel yanit)")
+    public Map<String, String> requestPasswordReset(
+            @Valid @RequestBody PasswordResetRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        rateLimiter.checkAllowed("password-reset", clientIpResolver.resolve(httpRequest), 5, 60);
+        userService.createPasswordResetTokenForEmail(request.email());
+        return Map.of("message", "Eger bu e-posta adresi kayitliysa sifre sifirlama talimatlari iletilmistir.");
+    }
+
+    @PostMapping("/password-reset/confirm")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Operation(summary = "Tek kullanimlik token ile sifre sifirlamayi onayla")
+    public void confirmPasswordReset(
+            @Valid @RequestBody PasswordResetConfirmRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        rateLimiter.checkAllowed("password-reset-confirm", clientIpResolver.resolve(httpRequest), 10, 60);
+        userService.confirmPasswordReset(request.token(), request.newPassword());
+    }
+
+    @PostMapping("/mfa/setup")
+    @Operation(summary = "TOTP MFA kurulumunu baslat (secret ve tek kullanimlik kurtarma kodlari uretir)")
+    public MfaSetupResponse setupMfa(Authentication auth) {
+        return userService.setupMfa(auth.getName());
+    }
+
+    @PostMapping("/mfa/enable")
+    @Operation(summary = "TOTP kodunu dogrulayarak MFA'yi etkinlestir")
+    public UserSummary enableMfa(@Valid @RequestBody MfaVerifyRequest request, Authentication auth) {
+        return userService.enableMfa(auth.getName(), request.totpCode());
+    }
+
+    @PostMapping("/mfa/disable")
+    @Operation(summary = "Parola ve TOTP dogrulamasiyla MFA'yi devre disi birak")
+    public UserSummary disableMfa(@Valid @RequestBody MfaDisableRequest request, Authentication auth) {
+        return userService.disableMfa(auth.getName(), request.password(), request.totpCode());
     }
 
     @GetMapping("/me")

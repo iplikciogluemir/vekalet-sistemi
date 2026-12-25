@@ -1,20 +1,19 @@
 package com.vekalet.outbox;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/**
- * Enqueues transactional outbox events inside the active relational DB transaction,
- * then triggers an immediate best-effort afterCommit dispatch to Neo4j so normal
- * operations stay near real-time while outages degrade cleanly to scheduled retries.
- */
 @Service
 public class OutboxService {
 
@@ -64,6 +63,21 @@ public class OutboxService {
                 }
             });
         }
+    }
+
+    @Transactional(readOnly = true)
+    public List<OutboxEventEntity> listFailedEvents() {
+        return repository.findByStatusOrderByCreatedAtDesc("FAILED");
+    }
+
+    @Transactional
+    public Map<String, Object> replayFailedEvent(String eventId) {
+        OutboxEventEntity event = repository.findById(eventId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Outbox olayi bulunamadi."));
+        event.resetForReplay(Instant.now(clock));
+        repository.save(event);
+        int processed = processor.processPendingBatch(10);
+        return Map.of("eventId", eventId, "replayed", true, "processedInBatch", processed);
     }
 
     public long pendingCount() {

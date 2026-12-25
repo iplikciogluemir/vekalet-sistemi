@@ -17,13 +17,17 @@ export interface UserSummary {
   email: string;
   role: RoleName;
   roleDisplayName: string;
+  organizationId: number;
+  teamId: number | null;
   enabled: boolean;
+  mfaEnabled: boolean;
   authzVersion: number;
   createdAt: string;
 }
 
 export interface AuthResponse {
   token: string;
+  refreshToken: string;
   tokenType: string;
   user: UserSummary;
 }
@@ -39,6 +43,23 @@ export interface RegisterRequest {
 export interface LoginRequest {
   username: string;
   password: string;
+  totpCode?: string;
+}
+
+export interface MfaSetupResponse {
+  secret: string;
+  otpAuthUri: string;
+  recoveryCodes: string[];
+}
+
+export interface OrganizationSummary {
+  id: number;
+  code: string;
+  name: string;
+  active: boolean;
+  approvalRequired: boolean;
+  maxDelegationDays: number;
+  teams: { id: number; code: string; name: string }[];
 }
 
 export interface CreateDelegationRequest {
@@ -62,8 +83,13 @@ export interface DelegationView {
   endDate: string;
   reason: string;
   storedStatus: string;
-  effectiveStatus: 'ACTIVE' | 'SCHEDULED' | 'EXPIRED' | 'REVOKED' | string;
+  effectiveStatus: 'ACTIVE' | 'SCHEDULED' | 'EXPIRED' | 'REVOKED' | 'PENDING_APPROVAL' | 'REJECTED' | string;
   createdAt: string;
+  organizationId?: number;
+  approvalStatus?: string;
+  approverUsername?: string | null;
+  decidedAt?: string | null;
+  rejectionReason?: string | null;
 }
 
 export interface AuthorityCheckResponse {

@@ -1,0 +1,9 @@
+# Default repository owners
+* @iplikciogluemir
+
+# Security-critical authentication, authorization, and infrastructure files
+/backend/src/main/java/com/vekalet/config/ @iplikciogluemir
+/backend/src/main/java/com/vekalet/delegation/ @iplikciogluemir
+/backend/src/main/resources/db/migration/ @iplikciogluemir
+/docker-compose*.yml @iplikciogluemir
+/.github/workflows/ @iplikciogluemir

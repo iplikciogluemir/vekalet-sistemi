@@ -40,11 +40,32 @@ public class UserEntity {
     @JoinColumn(name = "role_id", nullable = false)
     private RoleEntity role;
 
+    @Column(name = "organization_id", nullable = false)
+    private Long organizationId;
+
+    @Column(name = "team_id")
+    private Long teamId;
+
     @Column(nullable = false)
     private boolean enabled = true;
 
     @Column(name = "authz_version", nullable = false)
     private long authzVersion = 1L;
+
+    @Column(name = "failed_login_attempts", nullable = false)
+    private int failedLoginAttempts = 0;
+
+    @Column(name = "locked_until")
+    private LocalDateTime lockedUntil;
+
+    @Column(name = "mfa_enabled", nullable = false)
+    private boolean mfaEnabled = false;
+
+    @Column(name = "mfa_secret", length = 128)
+    private String mfaSecret;
+
+    @Column(name = "mfa_recovery_hashes", columnDefinition = "TEXT")
+    private String mfaRecoveryHashes;
 
     @Version
     @Column(nullable = false)
@@ -63,6 +84,8 @@ public class UserEntity {
             String email,
             String passwordHash,
             RoleEntity role,
+            Long organizationId,
+            Long teamId,
             LocalDateTime createdAt
     ) {
         this.username = username;
@@ -71,13 +94,30 @@ public class UserEntity {
         this.email = email;
         this.passwordHash = passwordHash;
         this.role = role;
+        this.organizationId = organizationId;
+        this.teamId = teamId;
         this.enabled = true;
         this.authzVersion = 1L;
+        this.failedLoginAttempts = 0;
+        this.mfaEnabled = false;
         this.createdAt = createdAt;
     }
 
     public void changeRole(RoleEntity newRole) {
         this.role = newRole;
+        this.authzVersion++;
+    }
+
+    public void changeOrganization(Long organizationId, Long teamId) {
+        this.organizationId = organizationId;
+        this.teamId = teamId;
+        this.authzVersion++;
+    }
+
+    public void changePasswordHash(String newPasswordHash) {
+        this.passwordHash = newPasswordHash;
+        this.failedLoginAttempts = 0;
+        this.lockedUntil = null;
         this.authzVersion++;
     }
 
@@ -88,6 +128,43 @@ public class UserEntity {
 
     public void bumpAuthzVersion() {
         this.authzVersion++;
+    }
+
+    public boolean isLocked(LocalDateTime now) {
+        return lockedUntil != null && lockedUntil.isAfter(now);
+    }
+
+    public void recordFailedLogin(LocalDateTime now, int maxFailures, long lockoutMinutes) {
+        this.failedLoginAttempts++;
+        if (this.failedLoginAttempts >= maxFailures) {
+            this.lockedUntil = now.plusMinutes(lockoutMinutes);
+        }
+    }
+
+    public void resetFailedLogins() {
+        this.failedLoginAttempts = 0;
+        this.lockedUntil = null;
+    }
+
+    public void stageMfaSecret(String secret, String recoveryHashesCsv) {
+        this.mfaSecret = secret;
+        this.mfaRecoveryHashes = recoveryHashesCsv;
+        this.mfaEnabled = false;
+    }
+
+    public void enableMfa() {
+        this.mfaEnabled = true;
+    }
+
+    public void disableMfa() {
+        this.mfaEnabled = false;
+        this.mfaSecret = null;
+        this.mfaRecoveryHashes = null;
+        this.authzVersion++;
+    }
+
+    public void updateRecoveryHashes(String recoveryHashesCsv) {
+        this.mfaRecoveryHashes = recoveryHashesCsv;
     }
 
     public Long getId() {
@@ -122,12 +199,40 @@ public class UserEntity {
         return role;
     }
 
+    public Long getOrganizationId() {
+        return organizationId;
+    }
+
+    public Long getTeamId() {
+        return teamId;
+    }
+
     public boolean isEnabled() {
         return enabled;
     }
 
     public long getAuthzVersion() {
         return authzVersion;
+    }
+
+    public int getFailedLoginAttempts() {
+        return failedLoginAttempts;
+    }
+
+    public LocalDateTime getLockedUntil() {
+        return lockedUntil;
+    }
+
+    public boolean isMfaEnabled() {
+        return mfaEnabled;
+    }
+
+    public String getMfaSecret() {
+        return mfaSecret;
+    }
+
+    public String getMfaRecoveryHashes() {
+        return mfaRecoveryHashes;
     }
 
     public long getVersion() {

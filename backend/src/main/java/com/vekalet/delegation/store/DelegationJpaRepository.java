@@ -14,6 +14,7 @@ public interface DelegationJpaRepository extends JpaRepository<DelegationEntity,
             WHERE d.grantorId = :grantorId
               AND d.delegateId = :delegateId
               AND d.status = 'ACTIVE'
+              AND d.approvalStatus <> 'REJECTED'
               AND d.startDate < :endDate
               AND d.endDate > :startDate
             """)
@@ -29,6 +30,7 @@ public interface DelegationJpaRepository extends JpaRepository<DelegationEntity,
             WHERE d.grantorId = :fromId
               AND d.delegateId = :toId
               AND d.status = 'ACTIVE'
+              AND d.approvalStatus <> 'REJECTED'
               AND d.startDate < :endDate
               AND d.endDate > :startDate
             """)
@@ -40,6 +42,8 @@ public interface DelegationJpaRepository extends JpaRepository<DelegationEntity,
     );
 
     List<DelegationEntity> findAllByOrderByCreatedAtDesc();
+
+    List<DelegationEntity> findByOrganizationIdOrderByCreatedAtDesc(Long organizationId);
 
     List<DelegationEntity> findByGrantorIdOrDelegateIdOrderByCreatedAtDesc(Long grantorId, Long delegateId);
 }

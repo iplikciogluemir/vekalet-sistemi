@@ -3,11 +3,21 @@ package com.vekalet.user;
 import com.vekalet.audit.AuditEventType;
 import com.vekalet.audit.AuditService;
 import com.vekalet.config.JwtService;
+import com.vekalet.config.TotpService;
+import com.vekalet.organization.OrganizationEntity;
+import com.vekalet.organization.OrganizationRepository;
+import com.vekalet.organization.OrganizationService;
+import com.vekalet.organization.TeamEntity;
+import com.vekalet.organization.TeamRepository;
 import com.vekalet.outbox.OutboxService;
 import com.vekalet.user.UserDtos.AuthResponse;
+import com.vekalet.user.UserDtos.ChangePasswordRequest;
 import com.vekalet.user.UserDtos.LoginRequest;
+import com.vekalet.user.UserDtos.MfaSetupResponse;
 import com.vekalet.user.UserDtos.RegisterRequest;
 import com.vekalet.user.UserDtos.UserSummary;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -15,45 +25,78 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @Service
 public class UserService {
 
+    private final SecureRandom secureRandom = new SecureRandom();
     private final UserRepository userRepository;
     private final RoleRepository roleRepository;
+    private final OrganizationService organizationService;
+    private final OrganizationRepository organizationRepository;
+    private final TeamRepository teamRepository;
+    private final RefreshTokenRepository refreshTokenRepository;
+    private final PasswordResetTokenRepository passwordResetTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
+    private final TotpService totpService;
     private final OutboxService outboxService;
     private final AuditService auditService;
+    private final MeterRegistry meterRegistry;
     private final Clock clock;
+    private final long refreshExpirationDays;
+    private final int maxLoginFailures;
+    private final long lockoutMinutes;
 
     public UserService(
             UserRepository userRepository,
             RoleRepository roleRepository,
+            OrganizationService organizationService,
+            OrganizationRepository organizationRepository,
+            TeamRepository teamRepository,
+            RefreshTokenRepository refreshTokenRepository,
+            PasswordResetTokenRepository passwordResetTokenRepository,
             PasswordEncoder passwordEncoder,
             JwtService jwtService,
+            TotpService totpService,
             OutboxService outboxService,
             AuditService auditService,
-            Clock clock
+            MeterRegistry meterRegistry,
+            Clock clock,
+            @Value("${app.jwt.refresh-expiration-days:7}") long refreshExpirationDays,
+            @Value("${app.security.lockout.max-failures:5}") int maxLoginFailures,
+            @Value("${app.security.lockout.duration-minutes:15}") long lockoutMinutes
     ) {
         this.userRepository = userRepository;
         this.roleRepository = roleRepository;
+        this.organizationService = organizationService;
+        this.organizationRepository = organizationRepository;
+        this.teamRepository = teamRepository;
+        this.refreshTokenRepository = refreshTokenRepository;
+        this.passwordResetTokenRepository = passwordResetTokenRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
+        this.totpService = totpService;
         this.outboxService = outboxService;
         this.auditService = auditService;
+        this.meterRegistry = meterRegistry;
         this.clock = clock;
+        this.refreshExpirationDays = refreshExpirationDays;
+        this.maxLoginFailures = maxLoginFailures;
+        this.lockoutMinutes = lockoutMinutes;
     }
 
-    /**
-     * Public self-registration ALWAYS assigns RoleName.USER on the server.
-     * Commits authoritatively to the relational DB and enqueues an outbox event
-     * in the same transaction for idempotent Neo4j Person projection.
-     */
     @Transactional
     public AuthResponse register(RegisterRequest request) {
         UserEntity saved = createAccountWithRole(
@@ -71,14 +114,13 @@ public class UserService {
                 saved.getUsername(),
                 saved.getUsername(),
                 "Yeni kullanici USER roluyle kaydedildi ve Neo4j projection outbox'a eklendi.",
-                Map.of(
-                        "userId", saved.getId(),
-                        "role", saved.getRole().getName().name()
-                )
+                Map.of("userId", saved.getId(), "role", saved.getRole().getName().name()),
+                saved.getOrganizationId()
         );
 
-        String token = jwtService.generateToken(saved);
-        return AuthResponse.bearer(token, UserSummary.from(saved));
+        String accessToken = jwtService.generateToken(saved);
+        String refreshToken = issueRefreshToken(saved.getId(), UUID.randomUUID().toString());
+        return AuthResponse.bearer(accessToken, refreshToken, UserSummary.from(saved));
     }
 
     @Transactional
@@ -89,6 +131,25 @@ public class UserService {
             String rawEmail,
             String rawPassword,
             RoleName assignedRole
+    ) {
+        OrganizationEntity defaultOrg = organizationService.getOrCreateDefaultOrganization();
+        TeamEntity defaultTeam = organizationService.getOrCreateDefaultTeam(defaultOrg.getId());
+        return createAccountInOrganization(
+                rawUsername, firstName, lastName, rawEmail, rawPassword, assignedRole,
+                defaultOrg.getId(), defaultTeam.getId()
+        );
+    }
+
+    @Transactional
+    public UserEntity createAccountInOrganization(
+            String rawUsername,
+            String firstName,
+            String lastName,
+            String rawEmail,
+            String rawPassword,
+            RoleName assignedRole,
+            Long organizationId,
+            Long teamId
     ) {
         String normalizedUsername = rawUsername.trim().toLowerCase();
         String normalizedEmail = rawEmail.trim().toLowerCase();
@@ -109,6 +170,8 @@ public class UserService {
                 normalizedEmail,
                 passwordEncoder.encode(rawPassword),
                 role,
+                organizationId,
+                teamId,
                 LocalDateTime.now(clock)
         ));
 
@@ -124,6 +187,318 @@ public class UserService {
                 )
         );
         return saved;
+    }
+
+    @Transactional(noRollbackFor = {BadCredentialsException.class, ResponseStatusException.class})
+    public AuthResponse login(LoginRequest request) {
+        String username = request.username().trim();
+        LocalDateTime now = LocalDateTime.now(clock);
+        UserEntity user = userRepository.findByUsernameIgnoreCase(username).orElse(null);
+
+        if (user == null || !user.isEnabled()) {
+            meterRegistry.counter("vekalet.auth.login.failure", "reason", "invalid_or_disabled").increment();
+            auditService.record(
+                    AuditEventType.USER_LOGIN,
+                    "FAILURE",
+                    username,
+                    username,
+                    "Basarisiz giris denemesi",
+                    Map.of("reason", "INVALID_CREDENTIALS_OR_DISABLED"),
+                    user != null ? user.getOrganizationId() : null
+            );
+            throw new BadCredentialsException("Kullanici adi veya sifre hatali.");
+        }
+
+        if (user.isLocked(now)) {
+            meterRegistry.counter("vekalet.auth.login.failure", "reason", "locked").increment();
+            auditService.record(
+                    AuditEventType.USER_LOGIN,
+                    "LOCKED",
+                    user.getUsername(),
+                    user.getUsername(),
+                    "Kilitli hesaba giris denemesi reddedildi.",
+                    Map.of("reason", "ACCOUNT_LOCKED"),
+                    user.getOrganizationId()
+            );
+            throw new BadCredentialsException("Kullanici adi veya sifre hatali.");
+        }
+
+        if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+            user.recordFailedLogin(now, maxLoginFailures, lockoutMinutes);
+            userRepository.save(user);
+            meterRegistry.counter("vekalet.auth.login.failure", "reason", "bad_password").increment();
+            auditService.record(
+                    AuditEventType.USER_LOGIN,
+                    "FAILURE",
+                    user.getUsername(),
+                    user.getUsername(),
+                    "Hatali parola girisi (deneme: " + user.getFailedLoginAttempts() + ")",
+                    Map.of("failedAttempts", user.getFailedLoginAttempts(), "locked", user.isLocked(now)),
+                    user.getOrganizationId()
+            );
+            throw new BadCredentialsException("Kullanici adi veya sifre hatali.");
+        }
+
+        if (user.isMfaEnabled()) {
+            boolean mfaOk = verifyMfaOrRecovery(user, request.totpCode());
+            if (!mfaOk) {
+                user.recordFailedLogin(now, maxLoginFailures, lockoutMinutes);
+                userRepository.save(user);
+                meterRegistry.counter("vekalet.auth.login.failure", "reason", "mfa_failed").increment();
+                auditService.record(
+                        AuditEventType.USER_LOGIN,
+                        "MFA_REQUIRED_OR_INVALID",
+                        user.getUsername(),
+                        user.getUsername(),
+                        "MFA dogrulamasi basarisiz veya kod eksik.",
+                        Map.of("mfaEnabled", true),
+                        user.getOrganizationId()
+                );
+                throw new ResponseStatusException(
+                        HttpStatus.UNAUTHORIZED,
+                        "MFA dogrulama kodu (TOTP veya kurtarma kodu) gereklidir veya gecersizdir."
+                );
+            }
+        }
+
+        user.resetFailedLogins();
+        userRepository.save(user);
+
+        meterRegistry.counter("vekalet.auth.login.success").increment();
+        auditService.record(
+                AuditEventType.USER_LOGIN,
+                "SUCCESS",
+                user.getUsername(),
+                user.getUsername(),
+                "Kullanici basariyla giris yapti.",
+                Map.of("userId", user.getId(), "role", user.getRole().getName().name(), "mfaUsed", user.isMfaEnabled()),
+                user.getOrganizationId()
+        );
+
+        String accessToken = jwtService.generateToken(user);
+        String refreshToken = issueRefreshToken(user.getId(), UUID.randomUUID().toString());
+        return AuthResponse.bearer(accessToken, refreshToken, UserSummary.from(user));
+    }
+
+    /**
+     * Rotates refresh tokens. If a previously rotated/revoked token is replayed,
+     * revokes the entire token family and bumps user authzVersion (reuse detection).
+     */
+    @Transactional(noRollbackFor = {BadCredentialsException.class, ResponseStatusException.class})
+    public AuthResponse refreshAccessToken(String rawRefreshToken) {
+        String hash = totpService.hashSecretToken(rawRefreshToken);
+        Instant now = Instant.now(clock);
+        RefreshTokenEntity stored = refreshTokenRepository.findByTokenHash(hash)
+                .orElseThrow(() -> new BadCredentialsException("Gecersiz yenileme tokeni."));
+
+        UserEntity user = userRepository.findById(stored.getUserId())
+                .filter(UserEntity::isEnabled)
+                .orElseThrow(() -> new BadCredentialsException("Hesap aktif degil."));
+
+        if (stored.isRevoked()) {
+            // Replay / theft detected: revoke the entire family and invalidate all access tokens
+            for (RefreshTokenEntity familyMember : refreshTokenRepository.findByFamilyId(stored.getFamilyId())) {
+                familyMember.revoke(now);
+                refreshTokenRepository.save(familyMember);
+            }
+            user.bumpAuthzVersion();
+            userRepository.save(user);
+            auditService.record(
+                    AuditEventType.TOKEN_REUSE_DETECTED,
+                    "REVOKED_FAMILY",
+                    user.getUsername(),
+                    user.getUsername(),
+                    "Kullanilmis refresh token tekrar denendi; tum oturum ailesi iptal edildi.",
+                    Map.of("familyId", stored.getFamilyId()),
+                    user.getOrganizationId()
+            );
+            throw new BadCredentialsException("Guvenlik ihlali algilandi; oturumunuz sonlandirildi.");
+        }
+
+        if (stored.getExpiresAt().isBefore(now)) {
+            stored.revoke(now);
+            refreshTokenRepository.save(stored);
+            throw new BadCredentialsException("Yenileme tokeninin suresi dolmus.");
+        }
+
+        String newRawRefresh = generateOpaqueToken();
+        String newId = UUID.randomUUID().toString();
+        stored.markRotated(now, newId);
+        refreshTokenRepository.save(stored);
+        refreshTokenRepository.save(new RefreshTokenEntity(
+                newId,
+                totpService.hashSecretToken(newRawRefresh),
+                stored.getFamilyId(),
+                user.getId(),
+                now.plus(refreshExpirationDays, ChronoUnit.DAYS),
+                now
+        ));
+
+        String newAccessToken = jwtService.generateToken(user);
+        return AuthResponse.bearer(newAccessToken, newRawRefresh, UserSummary.from(user));
+    }
+
+    @Transactional
+    public void changePassword(String username, ChangePasswordRequest request) {
+        UserEntity user = findEntityByUsername(username);
+        if (!passwordEncoder.matches(request.currentPassword(), user.getPasswordHash())) {
+            throw new BadCredentialsException("Mevcut sifre hatali.");
+        }
+        user.changePasswordHash(passwordEncoder.encode(request.newPassword()));
+        userRepository.save(user);
+        revokeAllRefreshTokensForUser(user.getId());
+
+        auditService.record(
+                AuditEventType.PASSWORD_CHANGED,
+                "SUCCESS",
+                user.getUsername(),
+                user.getUsername(),
+                "Kullanici sifresi degistirildi ve onceki oturumlar sonlandirildi.",
+                Map.of("userId", user.getId()),
+                user.getOrganizationId()
+        );
+    }
+
+    /**
+     * Generates a single-use, 30-minute SHA-256 hashed password reset token.
+     * Callers must never expose raw reset tokens in public HTTP responses.
+     */
+    @Transactional
+    public String createPasswordResetTokenForEmail(String email) {
+        UserEntity user = userRepository.findByEmailIgnoreCase(email.trim()).orElse(null);
+        if (user == null || !user.isEnabled()) {
+            return null;
+        }
+        String rawToken = generateOpaqueToken();
+        Instant now = Instant.now(clock);
+        passwordResetTokenRepository.save(new PasswordResetTokenEntity(
+                UUID.randomUUID().toString(),
+                totpService.hashSecretToken(rawToken),
+                user.getId(),
+                now.plus(30, ChronoUnit.MINUTES),
+                now
+        ));
+        auditService.record(
+                AuditEventType.PASSWORD_RESET_REQUESTED,
+                "SUCCESS",
+                user.getUsername(),
+                user.getUsername(),
+                "Sifre sifirlama talebi olusturuldu.",
+                Map.of("userId", user.getId()),
+                user.getOrganizationId()
+        );
+        return rawToken;
+    }
+
+    @Transactional
+    public void confirmPasswordReset(String rawToken, String newPassword) {
+        Instant now = Instant.now(clock);
+        PasswordResetTokenEntity entity = passwordResetTokenRepository
+                .findByTokenHash(totpService.hashSecretToken(rawToken))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Sifre sifirlama baglantisi gecersiz."));
+
+        if (entity.isUsed() || entity.getExpiresAt().isBefore(now)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Sifre sifirlama baglantisinin suresi dolmus veya kullanilmis.");
+        }
+
+        UserEntity user = userRepository.findById(entity.getUserId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Kullanici bulunamadi."));
+
+        entity.markUsed(now);
+        passwordResetTokenRepository.save(entity);
+
+        user.changePasswordHash(passwordEncoder.encode(newPassword));
+        userRepository.save(user);
+        revokeAllRefreshTokensForUser(user.getId());
+
+        auditService.record(
+                AuditEventType.PASSWORD_CHANGED,
+                "SUCCESS",
+                user.getUsername(),
+                user.getUsername(),
+                "Sifre sifirlama tamamlandi ve eski oturumlar sonlandirildi.",
+                Map.of("userId", user.getId(), "via", "RESET_TOKEN"),
+                user.getOrganizationId()
+        );
+    }
+
+    @Transactional
+    public MfaSetupResponse setupMfa(String username) {
+        UserEntity user = findEntityByUsername(username);
+        String secret = totpService.generateSecret();
+        List<String> recoveryCodes = totpService.generateRecoveryCodes(8);
+        String hashedCsv = recoveryCodes.stream()
+                .map(totpService::hashSecretToken)
+                .reduce((a, b) -> a + "," + b)
+                .orElse("");
+
+        user.stageMfaSecret(secret, hashedCsv);
+        userRepository.save(user);
+
+        // NEVER log secret or recovery codes
+        return new MfaSetupResponse(secret, totpService.buildOtpAuthUri(user.getUsername(), secret), recoveryCodes);
+    }
+
+    @Transactional
+    public UserSummary enableMfa(String username, String totpCode) {
+        UserEntity user = findEntityByUsername(username);
+        if (user.getMfaSecret() == null || !totpService.verifyCode(user.getMfaSecret(), totpCode)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Gecersiz TOTP dogrulama kodu.");
+        }
+        user.enableMfa();
+        UserEntity saved = userRepository.save(user);
+        auditService.record(
+                AuditEventType.MFA_CHANGED,
+                "ENABLED",
+                saved.getUsername(),
+                saved.getUsername(),
+                "TOTP cok faktorlu kimlik dogrulama (MFA) aktif edildi.",
+                Map.of("userId", saved.getId()),
+                saved.getOrganizationId()
+        );
+        return UserSummary.from(saved);
+    }
+
+    @Transactional
+    public UserSummary disableMfa(String username, String password, String totpCode) {
+        UserEntity user = findEntityByUsername(username);
+        if (!passwordEncoder.matches(password, user.getPasswordHash())
+                || !verifyMfaOrRecovery(user, totpCode)) {
+            throw new BadCredentialsException("Parola veya MFA kodu hatali.");
+        }
+        user.disableMfa();
+        UserEntity saved = userRepository.save(user);
+        revokeAllRefreshTokensForUser(saved.getId());
+        auditService.record(
+                AuditEventType.MFA_CHANGED,
+                "DISABLED",
+                saved.getUsername(),
+                saved.getUsername(),
+                "MFA devre disi birakildi.",
+                Map.of("userId", saved.getId()),
+                saved.getOrganizationId()
+        );
+        return UserSummary.from(saved);
+    }
+
+    @Transactional
+    public UserSummary adminResetMfa(String adminUsername, Long targetUserId) {
+        UserEntity admin = findEntityByUsername(adminUsername);
+        UserEntity target = userRepository.findById(targetUserId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Kullanici bulunamadi."));
+        target.disableMfa();
+        UserEntity saved = userRepository.save(target);
+        revokeAllRefreshTokensForUser(saved.getId());
+        auditService.record(
+                AuditEventType.MFA_CHANGED,
+                "RESET_BY_ADMIN",
+                admin.getUsername(),
+                saved.getUsername(),
+                "Yonetici tarafindan MFA sifirlandi ve oturumlar kapatildi.",
+                Map.of("targetUserId", saved.getId()),
+                saved.getOrganizationId()
+        );
+        return UserSummary.from(saved);
     }
 
     @Transactional
@@ -142,6 +517,7 @@ public class UserService {
 
         target.changeRole(roleEntity);
         UserEntity updated = userRepository.save(target);
+        revokeAllRefreshTokensForUser(updated.getId());
 
         outboxService.enqueue(
                 "USER",
@@ -168,7 +544,39 @@ public class UserService {
                         "newRole", newRole.name(),
                         "newAuthzVersion", updated.getAuthzVersion(),
                         "reason", reason == null ? "" : reason.trim()
-                )
+                ),
+                updated.getOrganizationId()
+        );
+        return UserSummary.from(updated);
+    }
+
+    @Transactional
+    public UserSummary changeUserOrganization(String adminUsername, Long targetUserId, Long organizationId, Long teamId) {
+        UserEntity admin = findEntityByUsername(adminUsername);
+        UserEntity target = userRepository.findById(targetUserId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Kullanici bulunamadi."));
+        organizationRepository.findById(organizationId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Organizasyon bulunamadi."));
+        if (teamId != null) {
+            TeamEntity team = teamRepository.findById(teamId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Ekip bulunamadi."));
+            if (!team.getOrganizationId().equals(organizationId)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Secilen ekip bu organizasyona ait degil.");
+            }
+        }
+        Long previousOrgId = target.getOrganizationId();
+        target.changeOrganization(organizationId, teamId);
+        UserEntity updated = userRepository.save(target);
+        revokeAllRefreshTokensForUser(updated.getId());
+
+        auditService.record(
+                AuditEventType.ORGANIZATION_UPDATED,
+                "USER_REASSIGNED",
+                admin.getUsername(),
+                updated.getUsername(),
+                "Kullanici organizasyon degisikligi: org#" + previousOrgId + " -> org#" + organizationId,
+                Map.of("targetUserId", updated.getId(), "previousOrgId", previousOrgId, "newOrgId", organizationId),
+                organizationId
         );
         return UserSummary.from(updated);
     }
@@ -185,6 +593,9 @@ public class UserService {
 
         target.setEnabled(enabled);
         UserEntity updated = userRepository.save(target);
+        if (!enabled) {
+            revokeAllRefreshTokensForUser(updated.getId());
+        }
 
         auditService.record(
                 AuditEventType.USER_STATUS_CHANGED,
@@ -197,7 +608,8 @@ public class UserService {
                         "enabled", enabled,
                         "newAuthzVersion", updated.getAuthzVersion(),
                         "reason", reason == null ? "" : reason.trim()
-                )
+                ),
+                updated.getOrganizationId()
         );
         return UserSummary.from(updated);
     }
@@ -210,70 +622,98 @@ public class UserService {
 
         target.bumpAuthzVersion();
         UserEntity updated = userRepository.save(target);
+        revokeAllRefreshTokensForUser(updated.getId());
 
         auditService.record(
                 AuditEventType.FORCE_LOGOUT,
                 "SUCCESS",
                 admin.getUsername(),
                 updated.getUsername(),
-                "Kullanicinin tum aktif JWT oturumlari sonlandirildi.",
-                Map.of("targetUserId", updated.getId(), "newAuthzVersion", updated.getAuthzVersion())
+                "Kullanicinin tum aktif JWT ve refresh oturumlari sonlandirildi.",
+                Map.of("targetUserId", updated.getId(), "newAuthzVersion", updated.getAuthzVersion()),
+                updated.getOrganizationId()
         );
         return UserSummary.from(updated);
     }
 
-    public AuthResponse login(LoginRequest request) {
-        String username = request.username().trim();
-        UserEntity user = userRepository.findByUsernameIgnoreCase(username).orElse(null);
-
-        if (user == null || !user.isEnabled() || !passwordEncoder.matches(request.password(), user.getPasswordHash())) {
-            auditService.record(
-                    AuditEventType.USER_LOGIN,
-                    "FAILURE",
-                    username,
-                    username,
-                    "Basarisiz giris denemesi",
-                    Map.of("reason", "INVALID_CREDENTIALS_OR_DISABLED")
-            );
-            throw new BadCredentialsException("Kullanici adi veya sifre hatali.");
+    @Transactional
+    public void revokeAllRefreshTokensForUser(Long userId) {
+        Instant now = Instant.now(clock);
+        for (RefreshTokenEntity token : refreshTokenRepository.findByUserId(userId)) {
+            if (!token.isRevoked()) {
+                token.revoke(now);
+                refreshTokenRepository.save(token);
+            }
         }
-
-        auditService.record(
-                AuditEventType.USER_LOGIN,
-                "SUCCESS",
-                user.getUsername(),
-                user.getUsername(),
-                "Kullanici basariyla giris yapti.",
-                Map.of("userId", user.getId(), "role", user.getRole().getName().name())
-        );
-
-        String token = jwtService.generateToken(user);
-        return AuthResponse.bearer(token, UserSummary.from(user));
     }
 
     public UserSummary getByUsername(String username) {
         return UserSummary.from(findEntityByUsername(username));
     }
 
-    public UserSummary getByIdForViewer(Long id, String viewerUsername, boolean canViewAll) {
+    public UserSummary getByIdForViewer(Long id, String viewerUsername) {
+        UserEntity viewer = findEntityByUsername(viewerUsername);
         UserEntity target = userRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Kullanici bulunamadi."));
-        if (!canViewAll && !target.getUsername().equalsIgnoreCase(viewerUsername)) {
+
+        boolean allowed = viewer.getRole().getName() == RoleName.ADMIN
+                || target.getId().equals(viewer.getId())
+                || (viewer.getRole().getName() == RoleName.TEAM_LEAD
+                && viewer.getOrganizationId().equals(target.getOrganizationId()));
+        if (!allowed) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Baska bir kullanicinin profiline erisemezsiniz.");
         }
         return UserSummary.from(target);
     }
 
-    public List<UserSummary> listForViewer(String viewerUsername, boolean canViewAll) {
-        if (canViewAll) {
-            return userRepository.findAllByOrderByIdAsc().stream()
-                    .map(UserSummary::from)
-                    .toList();
+    public List<UserSummary> listForViewer(String viewerUsername) {
+        UserEntity viewer = findEntityByUsername(viewerUsername);
+        return switch (viewer.getRole().getName()) {
+            case ADMIN -> userRepository.findAllByOrderByIdAsc().stream().map(UserSummary::from).toList();
+            case TEAM_LEAD -> userRepository.findByOrganizationIdOrderByIdAsc(viewer.getOrganizationId())
+                    .stream().map(UserSummary::from).toList();
+            case PO, USER -> List.of(UserSummary.from(viewer));
+        };
+    }
+
+    private boolean verifyMfaOrRecovery(UserEntity user, String candidate) {
+        if (candidate == null || candidate.isBlank()) {
+            return false;
         }
-        return userRepository.findByUsernameIgnoreCase(viewerUsername)
-                .map(UserSummary::from)
-                .map(List::of)
-                .orElseGet(List::of);
+        if (totpService.verifyCode(user.getMfaSecret(), candidate)) {
+            return true;
+        }
+        String hashesCsv = user.getMfaRecoveryHashes();
+        if (hashesCsv == null || hashesCsv.isBlank()) {
+            return false;
+        }
+        String candidateHash = totpService.hashSecretToken(candidate);
+        List<String> remaining = new ArrayList<>(Arrays.asList(hashesCsv.split(",")));
+        if (remaining.remove(candidateHash)) {
+            user.updateRecoveryHashes(String.join(",", remaining));
+            return true;
+        }
+        return false;
+    }
+
+    private String issueRefreshToken(Long userId, String familyId) {
+        String raw = generateOpaqueToken();
+        Instant now = Instant.now(clock);
+        refreshTokenRepository.save(new RefreshTokenEntity(
+                UUID.randomUUID().toString(),
+                totpService.hashSecretToken(raw),
+                familyId,
+                userId,
+                now.plus(refreshExpirationDays, ChronoUnit.DAYS),
+                now
+        ));
+        return raw;
+    }
+
+    private String generateOpaqueToken() {
+        byte[] bytes = new byte[32];
+        secureRandom.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
     private UserEntity findEntityByUsername(String username) {

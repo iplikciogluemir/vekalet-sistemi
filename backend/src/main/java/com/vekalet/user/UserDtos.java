@@ -6,6 +6,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 public final class UserDtos {
 
@@ -14,8 +15,7 @@ public final class UserDtos {
 
     /**
      * Public self-registration request.
-     * Deliberately contains NO role field: server always assigns RoleName.USER to prevent
-     * self-escalation. Privileged roles (TEAM_LEAD, PO, ADMIN) require ADMIN provisioning.
+     * Deliberately contains NO role field: server always assigns RoleName.USER.
      */
     public record RegisterRequest(
             @NotBlank(message = "Kullanici adi bos olamaz")
@@ -45,7 +45,57 @@ public final class UserDtos {
             String username,
 
             @NotBlank(message = "Sifre bos olamaz")
-            String password
+            String password,
+
+            String totpCode
+    ) {
+        public LoginRequest(String username, String password) {
+            this(username, password, null);
+        }
+    }
+
+    public record RefreshRequest(
+            @NotBlank(message = "Refresh token zorunludur")
+            String refreshToken
+    ) {
+    }
+
+    public record ChangePasswordRequest(
+            @NotBlank(message = "Mevcut sifre zorunludur")
+            String currentPassword,
+
+            @NotBlank(message = "Yeni sifre zorunludur")
+            @Size(min = 8, max = 72, message = "Yeni sifre en az 8 karakter olmalidir")
+            String newPassword
+    ) {
+    }
+
+    public record PasswordResetRequest(
+            @NotBlank @Email String email
+    ) {
+    }
+
+    public record PasswordResetConfirmRequest(
+            @NotBlank String token,
+            @NotBlank @Size(min = 8, max = 72) String newPassword
+    ) {
+    }
+
+    public record MfaSetupResponse(
+            String secret,
+            String otpAuthUri,
+            List<String> recoveryCodes
+    ) {
+    }
+
+    public record MfaVerifyRequest(
+            @NotBlank String totpCode
+    ) {
+    }
+
+    public record MfaDisableRequest(
+            @NotBlank String password,
+            @NotBlank String totpCode
     ) {
     }
 
@@ -67,6 +117,12 @@ public final class UserDtos {
     ) {
     }
 
+    public record ChangeOrganizationRequest(
+            @NotNull Long organizationId,
+            Long teamId
+    ) {
+    }
+
     public record UserSummary(
             Long id,
             String username,
@@ -76,7 +132,10 @@ public final class UserDtos {
             String email,
             RoleName role,
             String roleDisplayName,
+            Long organizationId,
+            Long teamId,
             boolean enabled,
+            boolean mfaEnabled,
             long authzVersion,
             LocalDateTime createdAt
     ) {
@@ -90,7 +149,10 @@ public final class UserDtos {
                     entity.getEmail(),
                     entity.getRole().getName(),
                     entity.getRole().getName().displayName(),
+                    entity.getOrganizationId(),
+                    entity.getTeamId(),
                     entity.isEnabled(),
+                    entity.isMfaEnabled(),
                     entity.getAuthzVersion(),
                     entity.getCreatedAt()
             );
@@ -99,11 +161,12 @@ public final class UserDtos {
 
     public record AuthResponse(
             String token,
+            String refreshToken,
             String tokenType,
             UserSummary user
     ) {
-        public static AuthResponse bearer(String token, UserSummary user) {
-            return new AuthResponse(token, "Bearer", user);
+        public static AuthResponse bearer(String token, String refreshToken, UserSummary user) {
+            return new AuthResponse(token, refreshToken, "Bearer", user);
         }
     }
 }

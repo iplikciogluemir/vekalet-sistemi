@@ -6,6 +6,7 @@ import com.vekalet.delegation.DelegationDtos.DelegationView;
 import com.vekalet.delegation.DelegationDtos.GraphSnapshot;
 import com.vekalet.delegation.DelegationDtos.ProtectedActionRequest;
 import com.vekalet.delegation.DelegationDtos.ProtectedActionResponse;
+import com.vekalet.delegation.DelegationDtos.RejectDelegationRequest;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -27,7 +28,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/delegations")
-@Tag(name = "Vekalet ve Yetki Zinciri (Neo4j)", description = "Neo4j Graph tabanli vekalet verme, iptal ve dinamik yetki kontrolu")
+@Tag(name = "Vekalet ve Yetki Zinciri (Neo4j)", description = "Multi-org izolasyonlu, onay akisli ve Neo4j Graph tabanli vekalet yonetimi")
 public class DelegationController {
 
     private final DelegationService delegationService;
@@ -38,19 +39,35 @@ public class DelegationController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Vekalet ver (TEAM_LEAD -> PO)", description = "Sadece TEAM_LEAD kullanicilar PO kullanicilara cakismayan tarih araligi ile vekalet verebilir")
+    @Operation(summary = "Vekalet ver / talep olustur (TEAM_LEAD -> PO)")
     public DelegationView create(@Valid @RequestBody CreateDelegationRequest request, Authentication auth) {
         return delegationService.grantDelegation(auth.getName(), request);
     }
 
+    @PostMapping("/{delegationId}/approve")
+    @Operation(summary = "Onay bekleyen vekalet talebini onayla (Separation of Duties)")
+    public DelegationView approve(@PathVariable String delegationId, Authentication auth) {
+        return delegationService.approveDelegation(auth.getName(), delegationId);
+    }
+
+    @PostMapping("/{delegationId}/reject")
+    @Operation(summary = "Onay bekleyen vekalet talebini reddet")
+    public DelegationView reject(
+            @PathVariable String delegationId,
+            @Valid @RequestBody RejectDelegationRequest request,
+            Authentication auth
+    ) {
+        return delegationService.rejectDelegation(auth.getName(), delegationId, request.reason());
+    }
+
     @GetMapping
-    @Operation(summary = "Yetkili vekaletleri listele", description = "TEAM_LEAD ekip vekaletlerini, diger roller yalnizca kendi vekaletlerini gorur")
+    @Operation(summary = "Yetkili vekaletleri listele (organizasyon/sahiplik kapsamli)")
     public List<DelegationView> listAll(Authentication auth) {
         return delegationService.listDelegationsForActor(auth.getName());
     }
 
     @DeleteMapping("/{delegationId}")
-    @Operation(summary = "Vekalet iptal et", description = "Yalnizca vekaleti veren TEAM_LEAD kendi vekaletini REVOKED durumuna ceker")
+    @Operation(summary = "Vekalet iptal et (yalnizca vekaleti veren TEAM_LEAD)")
     public DelegationView revoke(
             @PathVariable String delegationId,
             @RequestParam(required = false) String reason,
@@ -60,7 +77,7 @@ public class DelegationController {
     }
 
     @GetMapping("/check")
-    @Operation(summary = "Dinamik vekalet ve yetki sorgula", description = "Neo4j Cypher + H2 rol dogrulamasiyla aktif [start, end) vekaleti kontrol eder")
+    @Operation(summary = "Dinamik vekalet ve yetki sorgula")
     public AuthorityCheckResponse checkAuthority(
             @RequestParam(required = false) Long userId,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime at,
@@ -70,13 +87,13 @@ public class DelegationController {
     }
 
     @GetMapping("/graph")
-    @Operation(summary = "Graph gorunumu", description = "Kullanicinin yetkili oldugu Neo4j Person dugumleri ve DELEGATED_TO kenarlarini dondurur")
+    @Operation(summary = "Graph gorunumu (organizasyon kapsamli)")
     public GraphSnapshot graph(Authentication auth) {
         return delegationService.graphSnapshotForActor(auth.getName());
     }
 
     @PostMapping("/protected-action")
-    @Operation(summary = "Korumali islem simule et", description = "TEAM_LEAD veya Neo4j uzerinde dogrulanmis aktif vekaleti olan PO tarafindan calistirilabilir")
+    @Operation(summary = "Korumali islem simule et")
     public ProtectedActionResponse executeProtectedAction(
             @Valid @RequestBody ProtectedActionRequest request,
             Authentication auth
