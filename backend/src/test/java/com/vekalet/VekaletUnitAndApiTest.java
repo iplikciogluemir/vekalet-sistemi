@@ -298,7 +298,7 @@ class VekaletUnitAndApiTest {
         String po2Token = jwtService.generateToken(po2);
         String usrToken = jwtService.generateToken(usr);
 
-        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDateTime now = LocalDateTime.now(clock).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
         LocalDateTime start = now.minusMinutes(5);
         LocalDateTime end = now.plusHours(2);
 

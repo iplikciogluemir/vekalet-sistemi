@@ -26,6 +26,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -86,21 +87,23 @@ public class DelegationService {
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Vekalet verilecek aktif kullanici bulunamadi."));
 
-        boolean validWindow = request.endDate().isAfter(request.startDate());
+        LocalDateTime startDate = request.startDate().truncatedTo(ChronoUnit.MICROS);
+        LocalDateTime endDate = request.endDate().truncatedTo(ChronoUnit.MICROS);
+        boolean validWindow = endDate.isAfter(startDate);
         boolean createsCycle = validWindow
                 && delegationJpaRepository.existsOverlappingActiveEdge(
-                delegate.getId(), grantor.getId(), request.startDate(), request.endDate());
+                delegate.getId(), grantor.getId(), startDate, endDate);
         boolean hasOverlap = validWindow
                 && delegationJpaRepository.existsActiveOverlap(
-                grantor.getId(), delegate.getId(), request.startDate(), request.endDate());
+                grantor.getId(), delegate.getId(), startDate, endDate);
 
         DelegationRuleResult ruleResult = DelegationRuleResult.validateGrant(
                 grantor.getId(),
                 grantor.getRole().getName(),
                 delegate.getId(),
                 delegate.getRole().getName(),
-                request.startDate(),
-                request.endDate(),
+                startDate,
+                endDate,
                 maxDurationDays,
                 createsCycle,
                 hasOverlap
@@ -134,14 +137,14 @@ public class DelegationService {
                 String cleanReason = (request.reason() == null || request.reason().isBlank())
                         ? "Gecici operasyonel yetki devri"
                         : request.reason().trim();
-                LocalDateTime nowUtc = LocalDateTime.now(clock);
+                    LocalDateTime nowUtc = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MICROS);
 
                 DelegationEntity saved = delegationJpaRepository.save(new DelegationEntity(
                         delegationId,
                         grantor.getId(),
                         delegate.getId(),
-                        request.startDate(),
-                        request.endDate(),
+                        startDate,
+                        endDate,
                         cleanReason,
                         nowUtc
                 ));
