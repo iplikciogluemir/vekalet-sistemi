@@ -350,6 +350,14 @@ class VekaletUnitAndApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.hasActiveDelegation").value(false));
 
+        // Suresi dolmus fakat status=ACTIVE kalan vekalet, sonraki pencere icin cakisma/dongu uretmemeli
+        mockMvc.perform(post("/api/delegations")
+                        .header("Authorization", "Bearer " + tl1Token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(delegationJson(po1.getId(), end, end.plusHours(2), "Bitis sonrasi yeni vekalet")))
+                .andExpect(status().isCreated());
+        assertThat(graphGateway.wouldCreateCycle(po1.getId(), tl1.getId(), end.plusHours(5), end.plusHours(6))).isFalse();
+
         // Neo4j kesintisinde protected action FAIL-CLOSED (503)
         graphGateway.setSimulateFailure(true);
         mockMvc.perform(post("/api/delegations/protected-action")

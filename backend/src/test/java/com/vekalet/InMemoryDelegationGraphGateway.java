@@ -81,7 +81,7 @@ public class InMemoryDelegationGraphGateway implements DelegationGraphGateway {
     }
 
     @Override
-    public boolean wouldCreateCycle(Long fromUserId, Long toUserId) {
+    public boolean wouldCreateCycle(Long fromUserId, Long toUserId, LocalDateTime startDate, LocalDateTime endDate) {
         checkHealthy();
         if (fromUserId.equals(toUserId)) {
             return true;
@@ -98,7 +98,10 @@ public class InMemoryDelegationGraphGateway implements DelegationGraphGateway {
                 continue;
             }
             for (StoredEdge e : edges) {
-                if ("ACTIVE".equals(e.status()) && e.from().userId().equals(current)) {
+                if ("ACTIVE".equals(e.status())
+                        && e.startDate().isBefore(endDate)
+                        && e.endDate().isAfter(startDate)
+                        && e.from().userId().equals(current)) {
                     queue.add(e.to().userId());
                 }
             }

@@ -86,8 +86,11 @@ public class DelegationService {
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Vekalet verilecek aktif kullanici bulunamadi."));
 
-        boolean createsCycle = delegationJpaRepository.existsActiveDirectEdge(delegate.getId(), grantor.getId());
-        boolean hasOverlap = request.endDate().isAfter(request.startDate())
+        boolean validWindow = request.endDate().isAfter(request.startDate());
+        boolean createsCycle = validWindow
+                && delegationJpaRepository.existsOverlappingActiveEdge(
+                delegate.getId(), grantor.getId(), request.startDate(), request.endDate());
+        boolean hasOverlap = validWindow
                 && delegationJpaRepository.existsActiveOverlap(
                 grantor.getId(), delegate.getId(), request.startDate(), request.endDate());
 

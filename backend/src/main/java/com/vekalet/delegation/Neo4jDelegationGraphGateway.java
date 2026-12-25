@@ -45,18 +45,26 @@ public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
     }
 
     @Override
-    public boolean wouldCreateCycle(Long fromUserId, Long toUserId) {
+    public boolean wouldCreateCycle(Long fromUserId, Long toUserId, LocalDateTime startDate, LocalDateTime endDate) {
         if (fromUserId.equals(toUserId)) {
             return true;
         }
+        // Only time-overlapping ACTIVE edges participate in cycle detection; expired edges never block new delegations.
         String cypher = """
                 MATCH path = (to:Person {userId: $toUserId})-[rels:DELEGATED_TO*1..3]->(from:Person {userId: $fromUserId})
-                WHERE ALL(r IN rels WHERE r.status = 'ACTIVE')
+                WHERE ALL(r IN rels WHERE r.status = 'ACTIVE'
+                                      AND r.startDate < localdatetime($endDate)
+                                      AND r.endDate > localdatetime($startDate))
                 RETURN count(path) > 0 AS hasCycle
                 LIMIT 1
                 """;
         return neo4jClient.query(cypher)
-                .bindAll(Map.of("fromUserId", fromUserId, "toUserId", toUserId))
+                .bindAll(Map.of(
+                        "fromUserId", fromUserId,
+                        "toUserId", toUserId,
+                        "startDate", ISO.format(startDate),
+                        "endDate", ISO.format(endDate)
+                ))
                 .fetchAs(Boolean.class)
                 .one()
                 .orElse(false);

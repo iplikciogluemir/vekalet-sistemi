@@ -25,23 +25,18 @@
           </div>
         }
 
-        <div class="demo-box">
-          <h3>Lokal Geliştirme Demo Hesapları (Şifre: <code class="mono">Demo1234!</code>)</h3>
-          <div class="demo-pills demo-4">
-            <button type="button" class="pill adm" (click)="fillDemo('admin')">
-              <strong>admin</strong><span>ADMIN · Rol & Hesap</span>
-            </button>
-            <button type="button" class="pill tl" (click)="fillDemo('tl')">
-              <strong>tl</strong><span>TEAM_LEAD · Vekalet Veren</span>
-            </button>
-            <button type="button" class="pill po" (click)="fillDemo('po')">
-              <strong>po</strong><span>PO · Vekalet Alan</span>
-            </button>
-            <button type="button" class="pill usr" (click)="fillDemo('user')">
-              <strong>user</strong><span>USER · Kısıt Testi</span>
-            </button>
+        @if (env.showDemoCredentials) {
+          <div class="demo-box">
+            <h3>Lokal Geliştirme Demo Hesapları (Şifre: <code class="mono">{{ env.defaultDemoPassword }}</code>)</h3>
+            <div class="demo-pills demo-4">
+              @for (acc of env.demoAccounts; track acc.username) {
+                <button type="button" class="pill" [class]="acc.cssClass" (click)="fillDemo(acc.username)">
+                  <strong>{{ acc.username }}</strong><span>{{ acc.label }}</span>
+                </button>
+              }
+            </div>
           </div>
-        </div>
+        }
       </section>
 
       <section class="auth-card">
@@ -70,11 +65,11 @@
           <form (ngSubmit)="submitLogin()" class="form-stack">
             <label>
               Kullanıcı Adı
-              <input name="username" [(ngModel)]="loginForm.username" required placeholder="tl" />
+              <input name="username" [(ngModel)]="loginForm.username" required placeholder="kullanici_adi" />
             </label>
             <label>
               Şifre
-              <input name="password" type="password" [(ngModel)]="loginForm.password" required placeholder="Demo1234!" />
+              <input name="password" type="password" [(ngModel)]="loginForm.password" required placeholder="••••••••" />
             </label>
             <button type="submit" class="btn-primary" [disabled]="busy()">
               {{ busy() ? 'Doğrulanıyor...' : 'JWT ile Giriş Yap' }}
@@ -129,12 +124,13 @@
         </div>
       </div>
 
-      <nav class="ext-links">
-        <a href="http://localhost:8080/swagger-ui.html" target="_blank" rel="noreferrer">Swagger UI</a>
-        <a href="http://localhost:8080/h2-console" target="_blank" rel="noreferrer">H2 Console</a>
-        <a href="http://localhost:7474" target="_blank" rel="noreferrer">Neo4j Browser</a>
-        <a href="http://localhost:5601/app/dashboards#/view/vekalet-takip" target="_blank" rel="noreferrer">Kibana Paneli</a>
-      </nav>
+      @if (env.devToolLinks.length > 0) {
+        <nav class="ext-links">
+          @for (link of env.devToolLinks; track link.label) {
+            <a [href]="link.url" target="_blank" rel="noreferrer">{{ link.label }}</a>
+          }
+        </nav>
+      }
 
       <div class="topbar-right">
         <div class="user-badge">

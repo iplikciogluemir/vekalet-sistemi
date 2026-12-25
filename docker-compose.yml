@@ -156,6 +156,8 @@ services:
   frontend:
     build:
       context: ./frontend
+      args:
+        BUILD_CONFIGURATION: development
     container_name: vekalet-frontend
     restart: unless-stopped
     ports:

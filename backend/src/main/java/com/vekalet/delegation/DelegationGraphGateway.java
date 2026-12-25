@@ -11,7 +11,7 @@ public interface DelegationGraphGateway {
 
     void upsertPerson(Long userId, String username, String fullName, String role);
 
-    boolean wouldCreateCycle(Long fromUserId, Long toUserId);
+    boolean wouldCreateCycle(Long fromUserId, Long toUserId, LocalDateTime startDate, LocalDateTime endDate);
 
     boolean hasActiveOverlappingDelegation(
             Long fromUserId,

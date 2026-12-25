@@ -29,8 +29,15 @@ public interface DelegationJpaRepository extends JpaRepository<DelegationEntity,
             WHERE d.grantorId = :fromId
               AND d.delegateId = :toId
               AND d.status = 'ACTIVE'
+              AND d.startDate < :endDate
+              AND d.endDate > :startDate
             """)
-    boolean existsActiveDirectEdge(@Param("fromId") Long fromId, @Param("toId") Long toId);
+    boolean existsOverlappingActiveEdge(
+            @Param("fromId") Long fromId,
+            @Param("toId") Long toId,
+            @Param("startDate") LocalDateTime startDate,
+            @Param("endDate") LocalDateTime endDate
+    );
 
     List<DelegationEntity> findAllByOrderByCreatedAtDesc();
 

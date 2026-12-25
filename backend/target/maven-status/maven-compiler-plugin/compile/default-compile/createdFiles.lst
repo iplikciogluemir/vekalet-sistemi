@@ -20,6 +20,7 @@ com/vekalet/outbox/OutboxEventRepository.class
 com/vekalet/config/RevokedTokenEntity.class
 com/vekalet/delegation/DelegationRuleResult.class
 com/vekalet/config/ClientIpResolver.class
+com/vekalet/config/ProductionSecurityGuard.class
 com/vekalet/user/AdminController.class
 com/vekalet/config/TokenRevocationService.class
 com/vekalet/outbox/OutboxService$1.class

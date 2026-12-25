@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { forkJoin } from 'rxjs';
 import { ApiService } from './api.service';
 import { GraphViewComponent } from './graph-view.component';
+import { environment } from '../environments/environment';
 import {
   AuditEvent,
   AuthorityCheckResponse,
@@ -26,6 +27,7 @@ const TOKEN_KEY = 'vekalet_jwt_session';
 })
 export class AppComponent implements OnInit {
   private readonly api = inject(ApiService);
+  readonly env = environment;
 
   // Auth & Welcome state (sessionStorage reduces cross-session token persistence)
   readonly welcome = signal<WelcomeInfo | null>(null);
@@ -76,7 +78,10 @@ export class AppComponent implements OnInit {
   });
 
   // Forms (UTC canonical inputs matching backend Clock.systemUTC())
-  loginForm = { username: 'tl', password: 'Demo1234!' };
+  loginForm = {
+    username: environment.defaultDemoUsername,
+    password: environment.defaultDemoPassword,
+  };
   registerForm = {
     username: '',
     firstName: '',
@@ -129,8 +134,9 @@ export class AppComponent implements OnInit {
   }
 
   fillDemo(username: string): void {
+    if (!environment.showDemoCredentials) return;
     this.authTab.set('login');
-    this.loginForm = { username, password: 'Demo1234!' };
+    this.loginForm = { username, password: environment.defaultDemoPassword };
   }
 
   submitLogin(): void {

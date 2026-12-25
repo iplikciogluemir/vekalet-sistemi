@@ -1,4 +1,7 @@
 com/vekalet/Neo4jDelegationIntegrationTest.class
 com/vekalet/VekaletUnitAndApiTest.class
-com/vekalet/InMemoryDelegationGraphGateway$StoredEdge.class
 com/vekalet/InMemoryDelegationGraphGateway.class
+com/vekalet/ProductionSecurityGuardTest.class
+com/vekalet/InMemoryDelegationGraphGateway$StoredEdge.class
+com/vekalet/PostgresFlywayIntegrationTest.class
+com/vekalet/ClientIpResolverTest.class

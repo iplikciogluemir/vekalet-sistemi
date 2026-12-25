@@ -14,6 +14,7 @@
 /Users/emiriplikcioglu/projects/vekalet/backend/src/main/java/com/vekalet/config/Neo4jPersistenceConfig.java
 /Users/emiriplikcioglu/projects/vekalet/backend/src/main/java/com/vekalet/config/OpenApiConfig.java
 /Users/emiriplikcioglu/projects/vekalet/backend/src/main/java/com/vekalet/config/PersistenceConfig.java
+/Users/emiriplikcioglu/projects/vekalet/backend/src/main/java/com/vekalet/config/ProductionSecurityGuard.java
 /Users/emiriplikcioglu/projects/vekalet/backend/src/main/java/com/vekalet/config/RevokedTokenEntity.java
 /Users/emiriplikcioglu/projects/vekalet/backend/src/main/java/com/vekalet/config/RevokedTokenRepository.java
 /Users/emiriplikcioglu/projects/vekalet/backend/src/main/java/com/vekalet/config/SecurityConfig.java
