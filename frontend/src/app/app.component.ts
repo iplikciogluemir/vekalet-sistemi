@@ -15,7 +15,7 @@ import {
   WelcomeInfo,
 } from './models';
 
-const TOKEN_KEY = 'vekalet_jwt_token';
+const TOKEN_KEY = 'vekalet_jwt_session';
 
 @Component({
   selector: 'app-root',
@@ -27,9 +27,9 @@ const TOKEN_KEY = 'vekalet_jwt_token';
 export class AppComponent implements OnInit {
   private readonly api = inject(ApiService);
 
-  // Auth & Welcome state
+  // Auth & Welcome state (sessionStorage reduces cross-session token persistence)
   readonly welcome = signal<WelcomeInfo | null>(null);
-  readonly token = signal<string | null>(localStorage.getItem(TOKEN_KEY));
+  readonly token = signal<string | null>(sessionStorage.getItem(TOKEN_KEY));
   readonly currentUser = signal<UserSummary | null>(null);
   readonly authTab = signal<'login' | 'register'>('login');
   readonly busy = signal(false);
@@ -45,13 +45,36 @@ export class AppComponent implements OnInit {
   readonly authorityResult = signal<AuthorityCheckResponse | null>(null);
   readonly protectedResult = signal<ProtectedActionResponse | null>(null);
 
-  // Computed KPIs
+  // Filters & inline revocation confirmation
+  readonly statusFilter = signal<'ALL' | 'ACTIVE' | 'SCHEDULED' | 'EXPIRED' | 'REVOKED'>('ALL');
+  readonly searchQuery = signal('');
+  readonly pendingRevokeId = signal<string | null>(null);
+
+  // Computed KPIs & filtered list
   readonly activeDelegationCount = computed(
     () => this.delegations().filter((d) => d.effectiveStatus === 'ACTIVE').length
   );
   readonly isTeamLead = computed(() => this.currentUser()?.role === 'TEAM_LEAD');
 
-  // Forms
+  readonly filteredDelegations = computed(() => {
+    const status = this.statusFilter();
+    const q = this.searchQuery().trim().toLowerCase();
+    return this.delegations().filter((d) => {
+      if (status !== 'ALL' && d.effectiveStatus !== status) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        d.fromUsername.toLowerCase().includes(q) ||
+        d.fromFullName.toLowerCase().includes(q) ||
+        d.toUsername.toLowerCase().includes(q) ||
+        d.toFullName.toLowerCase().includes(q) ||
+        d.reason.toLowerCase().includes(q)
+      );
+    });
+  });
+
+  // Forms (UTC canonical inputs matching backend Clock.systemUTC())
   loginForm = { username: 'tl', password: 'Demo1234!' };
   registerForm: {
     username: string;
@@ -71,8 +94,8 @@ export class AppComponent implements OnInit {
 
   delegationForm = {
     toUserId: 0,
-    startDate: this.toLocalDateTimeInput(new Date(Date.now() - 5 * 60_000)),
-    endDate: this.toLocalDateTimeInput(new Date(Date.now() + 24 * 60 * 60_000)),
+    startDate: this.toUtcDateTimeInput(new Date(Date.now() - 5 * 60_000)),
+    endDate: this.toUtcDateTimeInput(new Date(Date.now() + 24 * 60 * 60_000)),
     reason: 'Yıllık izin / operasyonel vekalet devri',
   };
 
@@ -101,7 +124,7 @@ export class AppComponent implements OnInit {
           this.currentUser.set(user);
           this.refreshDashboard();
         },
-        error: () => this.logout(),
+        error: () => this.clearClientSession(),
       });
     }
   }
@@ -112,6 +135,7 @@ export class AppComponent implements OnInit {
   }
 
   submitLogin(): void {
+    if (this.busy()) return;
     this.busy.set(true);
     this.feedback.set(null);
     this.api.login(this.loginForm).subscribe({
@@ -128,6 +152,7 @@ export class AppComponent implements OnInit {
   }
 
   submitRegister(): void {
+    if (this.busy()) return;
     this.busy.set(true);
     this.feedback.set(null);
     this.api.register(this.registerForm).subscribe({
@@ -147,12 +172,15 @@ export class AppComponent implements OnInit {
   }
 
   logout(): void {
-    localStorage.removeItem(TOKEN_KEY);
-    this.token.set(null);
-    this.currentUser.set(null);
-    this.authorityResult.set(null);
-    this.protectedResult.set(null);
-    this.feedback.set(null);
+    const jwt = this.token();
+    if (jwt) {
+      this.api.logout(jwt).subscribe({
+        complete: () => this.clearClientSession('Oturum kapatıldı ve JWT sunucuda iptal edildi.'),
+        error: () => this.clearClientSession(),
+      });
+    } else {
+      this.clearClientSession();
+    }
   }
 
   refreshDashboard(): void {
@@ -183,14 +211,14 @@ export class AppComponent implements OnInit {
       },
       error: (err) => {
         this.busy.set(false);
-        this.showMessage('error', this.extractError(err, 'Veriler yüklenemedi.'));
+        this.handleApiError(err, 'Veriler yüklenemedi.');
       },
     });
   }
 
   submitDelegation(): void {
     const jwt = this.token();
-    if (!jwt) return;
+    if (!jwt || this.busy()) return;
     this.busy.set(true);
 
     const payload = {
@@ -210,31 +238,51 @@ export class AppComponent implements OnInit {
       },
       error: (err) => {
         this.busy.set(false);
-        this.showMessage('error', this.extractError(err, 'Vekalet verilemedi.'));
+        this.handleApiError(err, 'Vekalet verilemedi.');
         this.reloadAuditOnly();
       },
     });
   }
 
-  revoke(delegationId: string): void {
+  canRevoke(delegation: DelegationView): boolean {
+    const me = this.currentUser();
+    return Boolean(
+      me &&
+      me.role === 'TEAM_LEAD' &&
+      delegation.storedStatus === 'ACTIVE' &&
+      delegation.fromUserId === me.id
+    );
+  }
+
+  requestRevoke(delegationId: string): void {
+    this.pendingRevokeId.set(delegationId);
+  }
+
+  cancelRevoke(): void {
+    this.pendingRevokeId.set(null);
+  }
+
+  confirmRevoke(delegationId: string): void {
     const jwt = this.token();
-    if (!jwt) return;
+    if (!jwt || this.busy()) return;
     this.busy.set(true);
-    this.api.revokeDelegation(jwt, delegationId).subscribe({
+    this.pendingRevokeId.set(null);
+
+    this.api.revokeDelegation(jwt, delegationId, 'Dashboard uzerinden iptal edildi').subscribe({
       next: () => {
         this.showMessage('success', 'Vekalet Neo4j üzerinde REVOKED olarak güncellendi.');
         this.refreshDashboard();
       },
       error: (err) => {
         this.busy.set(false);
-        this.showMessage('error', this.extractError(err, 'Vekalet iptal edilemedi.'));
+        this.handleApiError(err, 'Vekalet iptal edilemedi.');
       },
     });
   }
 
   runAuthorityCheck(): void {
     const jwt = this.token();
-    if (!jwt) return;
+    if (!jwt || this.busy()) return;
     this.busy.set(true);
 
     const atParam = this.checkForm.at ? this.normalizeIso(this.checkForm.at) : undefined;
@@ -246,14 +294,14 @@ export class AppComponent implements OnInit {
       },
       error: (err) => {
         this.busy.set(false);
-        this.showMessage('error', this.extractError(err, 'Yetki sorgusu başarısız.'));
+        this.handleApiError(err, 'Yetki sorgusu başarısız.');
       },
     });
   }
 
   runProtectedAction(): void {
     const jwt = this.token();
-    if (!jwt) return;
+    if (!jwt || this.busy()) return;
     this.busy.set(true);
     this.protectedResult.set(null);
 
@@ -272,7 +320,7 @@ export class AppComponent implements OnInit {
         },
         error: (err) => {
           this.busy.set(false);
-          this.showMessage('error', this.extractError(err, 'Korumalı işlem reddedildi (403).'));
+          this.handleApiError(err, 'Korumalı işlem reddedildi (403).');
           this.reloadAuditOnly();
         },
       });
@@ -287,9 +335,33 @@ export class AppComponent implements OnInit {
   }
 
   private saveSession(jwt: string, user: UserSummary): void {
-    localStorage.setItem(TOKEN_KEY, jwt);
+    sessionStorage.setItem(TOKEN_KEY, jwt);
     this.token.set(jwt);
     this.currentUser.set(user);
+  }
+
+  private clearClientSession(notice?: string): void {
+    sessionStorage.removeItem(TOKEN_KEY);
+    this.token.set(null);
+    this.currentUser.set(null);
+    this.users.set([]);
+    this.delegations.set([]);
+    this.graph.set(null);
+    this.auditEvents.set([]);
+    this.authorityResult.set(null);
+    this.protectedResult.set(null);
+    this.pendingRevokeId.set(null);
+    this.feedback.set(notice ? { type: 'success', message: notice } : null);
+  }
+
+  private handleApiError(err: unknown, fallback: string): void {
+    const status = (err as { status?: number })?.status;
+    if (status === 401) {
+      this.clearClientSession();
+      this.showMessage('error', 'Oturumunuzun süresi doldu veya iptal edildi. Lütfen tekrar giriş yapın.');
+      return;
+    }
+    this.showMessage('error', this.extractError(err, fallback));
   }
 
   private showMessage(type: 'success' | 'error', message: string): void {
@@ -298,14 +370,14 @@ export class AppComponent implements OnInit {
 
   private extractError(err: unknown, fallback: string): string {
     const e = err as { error?: { detail?: string; message?: string }; message?: string };
-    return e?.error?.detail || e?.error?.message || e?.message || fallback;
+    return e?.error?.detail || e?.error?.message || fallback;
   }
 
-  private toLocalDateTimeInput(date: Date): string {
+  private toUtcDateTimeInput(date: Date): string {
     const pad = (n: number) => String(n).padStart(2, '0');
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-      date.getHours()
-    )}:${pad(date.getMinutes())}`;
+    return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}T${pad(
+      date.getUTCHours()
+    )}:${pad(date.getUTCMinutes())}`;
   }
 
   private normalizeIso(val: string): string {

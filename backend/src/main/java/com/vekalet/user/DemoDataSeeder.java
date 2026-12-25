@@ -10,13 +10,14 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
 /**
- * Seeds the three enterprise roles and realistic demo accounts on startup so the
- * project is immediately demonstrable after boot.
+ * Seeds the three enterprise roles and local-dev demo accounts when app.demo.seed-enabled=true.
+ * Disabled in production profile (application-prod.properties).
  */
 @Component
 public class DemoDataSeeder implements ApplicationRunner {
@@ -27,20 +28,26 @@ public class DemoDataSeeder implements ApplicationRunner {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final DelegationGraphGateway graphGateway;
+    private final Clock clock;
     private final boolean seedEnabled;
+    private final String demoPassword;
 
     public DemoDataSeeder(
             RoleRepository roleRepository,
             UserRepository userRepository,
             PasswordEncoder passwordEncoder,
             DelegationGraphGateway graphGateway,
-            @Value("${app.demo.seed-enabled:true}") boolean seedEnabled
+            Clock clock,
+            @Value("${app.demo.seed-enabled:true}") boolean seedEnabled,
+            @Value("${app.demo.password:Demo1234!}") String demoPassword
     ) {
         this.roleRepository = roleRepository;
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.graphGateway = graphGateway;
+        this.clock = clock;
         this.seedEnabled = seedEnabled;
+        this.demoPassword = demoPassword;
     }
 
     @Override
@@ -54,11 +61,11 @@ public class DemoDataSeeder implements ApplicationRunner {
             return;
         }
 
-        UserEntity tl = createUser("tl", "Emir", "Yilmaz", "tl@vekalet.local", "Demo1234!", RoleName.TEAM_LEAD);
-        UserEntity tl2 = createUser("tl_selin", "Selin", "Kaya", "selin@vekalet.local", "Demo1234!", RoleName.TEAM_LEAD);
-        UserEntity po = createUser("po", "Ayse", "Demir", "po@vekalet.local", "Demo1234!", RoleName.PO);
-        UserEntity po2 = createUser("po_can", "Can", "Ozturk", "can@vekalet.local", "Demo1234!", RoleName.PO);
-        UserEntity member = createUser("user", "Mehmet", "Aydin", "user@vekalet.local", "Demo1234!", RoleName.USER);
+        UserEntity tl = createUser("tl", "Emir", "Yilmaz", "tl@vekalet.local", demoPassword, RoleName.TEAM_LEAD);
+        UserEntity tl2 = createUser("tl_selin", "Selin", "Kaya", "selin@vekalet.local", demoPassword, RoleName.TEAM_LEAD);
+        UserEntity po = createUser("po", "Ayse", "Demir", "po@vekalet.local", demoPassword, RoleName.PO);
+        UserEntity po2 = createUser("po_can", "Can", "Ozturk", "can@vekalet.local", demoPassword, RoleName.PO);
+        UserEntity member = createUser("user", "Mehmet", "Aydin", "user@vekalet.local", demoPassword, RoleName.USER);
 
         List<UserEntity> seededUsers = List.of(tl, tl2, po, po2, member);
         try {
@@ -70,22 +77,21 @@ public class DemoDataSeeder implements ApplicationRunner {
                         user.getRole().getName().name()
                 );
             }
-            if (graphGateway.findAllDelegations(LocalDateTime.now()).isEmpty()) {
-                LocalDateTime now = LocalDateTime.now();
+            LocalDateTime nowUtc = LocalDateTime.now(clock);
+            if (graphGateway.findAllDelegations(nowUtc).isEmpty()) {
                 graphGateway.createDelegation(
                         UUID.randomUUID().toString(),
                         new GraphNode(tl.getId(), tl.getUsername(), tl.getFullName(), tl.getRole().getName().name()),
                         new GraphNode(po.getId(), po.getUsername(), po.getFullName(), po.getRole().getName().name()),
-                        now.minusHours(1),
-                        now.plusDays(3),
+                        nowUtc.minusHours(1),
+                        nowUtc.plusDays(3),
                         "Yillik izin suresince sprint ve release onay yetkisi devri",
-                        now
+                        nowUtc
                 );
             }
-            log.info("Demo kullanicilar ve ornek vekalet Neo4j ile senkronize edildi.");
+            log.info("Lokal demo kullanicilar ve ornek vekalet Neo4j ile senkronize edildi (UTC).");
         } catch (Exception ex) {
-            log.warn("Neo4j su an erisilebilir degil; demo kullanicilar H2'ye yazildi, Neo4j acildiginda islemler senkronize edilecektir ({})",
-                    ex.getMessage());
+            log.warn("Neo4j su an erisilebilir degil; demo kullanicilar H2'ye yazildi ({})", ex.getMessage());
         }
     }
 

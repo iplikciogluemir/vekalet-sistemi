@@ -45,6 +45,51 @@ public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
     }
 
     @Override
+    public boolean wouldCreateCycle(Long fromUserId, Long toUserId) {
+        if (fromUserId.equals(toUserId)) {
+            return true;
+        }
+        String cypher = """
+                MATCH path = (to:Person {userId: $toUserId})-[rels:DELEGATED_TO*1..3]->(from:Person {userId: $fromUserId})
+                WHERE ALL(r IN rels WHERE r.status = 'ACTIVE')
+                RETURN count(path) > 0 AS hasCycle
+                LIMIT 1
+                """;
+        return neo4jClient.query(cypher)
+                .bindAll(Map.of("fromUserId", fromUserId, "toUserId", toUserId))
+                .fetchAs(Boolean.class)
+                .one()
+                .orElse(false);
+    }
+
+    @Override
+    public boolean hasActiveOverlappingDelegation(
+            Long fromUserId,
+            Long toUserId,
+            LocalDateTime startDate,
+            LocalDateTime endDate
+    ) {
+        String cypher = """
+                MATCH (from:Person {userId: $fromUserId})-[d:DELEGATED_TO]->(to:Person {userId: $toUserId})
+                WHERE d.status = 'ACTIVE'
+                  AND d.startDate < localdatetime($endDate)
+                  AND d.endDate > localdatetime($startDate)
+                RETURN count(d) > 0 AS overlaps
+                LIMIT 1
+                """;
+        return neo4jClient.query(cypher)
+                .bindAll(Map.of(
+                        "fromUserId", fromUserId,
+                        "toUserId", toUserId,
+                        "startDate", ISO.format(startDate),
+                        "endDate", ISO.format(endDate)
+                ))
+                .fetchAs(Boolean.class)
+                .one()
+                .orElse(false);
+    }
+
+    @Override
     public DelegationView createDelegation(
             String delegationId,
             GraphNode from,
@@ -104,17 +149,15 @@ public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
                         Map.entry("createdAt", ISO.format(createdAt))
                 ))
                 .fetchAs(DelegationView.class)
-                .mappedBy((_, record) -> mapDelegation(record, LocalDateTime.now()))
+                .mappedBy((_, record) -> mapDelegation(record, createdAt))
                 .one()
                 .orElseThrow(() -> new IllegalStateException("Neo4j vekalet iliskisi olusturulamadi."));
     }
 
     @Override
-    public Optional<DelegationView> revokeDelegation(String delegationId, LocalDateTime revokedAt) {
+    public Optional<DelegationView> findDelegationById(String delegationId, LocalDateTime referenceTime) {
         String cypher = """
                 MATCH (from:Person)-[d:DELEGATED_TO {delegationId: $delegationId}]->(to:Person)
-                SET d.status = 'REVOKED',
-                    d.revokedAt = localdatetime($revokedAt)
                 RETURN d.delegationId AS delegationId,
                        from.userId AS fromUserId,
                        from.username AS fromUsername,
@@ -129,12 +172,44 @@ public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
                        d.reason AS reason,
                        d.status AS status,
                        toString(d.createdAt) AS createdAt
+                LIMIT 1
+                """;
+        return neo4jClient.query(cypher)
+                .bind(delegationId).to("delegationId")
+                .fetchAs(DelegationView.class)
+                .mappedBy((_, record) -> mapDelegation(record, referenceTime))
+                .one();
+    }
+
+    @Override
+    public Optional<DelegationView> revokeDelegation(String delegationId, LocalDateTime revokedAt, String revokeReason) {
+        String cypher = """
+                MATCH (from:Person)-[d:DELEGATED_TO {delegationId: $delegationId}]->(to:Person)
+                SET d.status = 'REVOKED',
+                    d.revokedAt = localdatetime($revokedAt),
+                    d.revokeReason = $revokeReason
+                RETURN d.delegationId AS delegationId,
+                       from.userId AS fromUserId,
+                       from.username AS fromUsername,
+                       from.fullName AS fromFullName,
+                       from.role AS fromRole,
+                       to.userId AS toUserId,
+                       to.username AS toUsername,
+                       to.fullName AS toFullName,
+                       to.role AS toRole,
+                       toString(d.startDate) AS startDate,
+                       toString(d.endDate) AS endDate,
+                       d.reason AS reason,
+                       d.status AS status,
+                       toString(d.createdAt) AS createdAt
+                LIMIT 1
                 """;
 
         return neo4jClient.query(cypher)
                 .bindAll(Map.of(
                         "delegationId", delegationId,
-                        "revokedAt", ISO.format(revokedAt)
+                        "revokedAt", ISO.format(revokedAt),
+                        "revokeReason", revokeReason == null ? "" : revokeReason
                 ))
                 .fetchAs(DelegationView.class)
                 .mappedBy((_, record) -> mapDelegation(record, revokedAt))
@@ -143,11 +218,12 @@ public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
 
     @Override
     public List<DelegationView> findActiveDelegationsForUser(Long userId, LocalDateTime at) {
+        // Half-open boundary [startDate, endDate): active when startDate <= now < endDate
         String cypher = """
                 MATCH (from:Person)-[d:DELEGATED_TO]->(to:Person {userId: $userId})
                 WHERE d.status = 'ACTIVE'
                   AND d.startDate <= localdatetime($now)
-                  AND d.endDate >= localdatetime($now)
+                  AND d.endDate > localdatetime($now)
                 RETURN d.delegationId AS delegationId,
                        from.userId AS fromUserId,
                        from.username AS fromUsername,
@@ -163,6 +239,7 @@ public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
                        d.status AS status,
                        toString(d.createdAt) AS createdAt
                 ORDER BY d.endDate ASC
+                LIMIT 50
                 """;
 
         return neo4jClient.query(cypher)
@@ -179,13 +256,15 @@ public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
 
     @Override
     public List<List<String>> findActiveAuthorityChains(Long userId, LocalDateTime at) {
+        // Bounded direct & guarded path inspection (depth capped at 3, direct policy enforced by domain service)
         String cypher = """
-                MATCH path = (origin:Person)-[rels:DELEGATED_TO*1..5]->(target:Person {userId: $userId})
+                MATCH path = (origin:Person)-[rels:DELEGATED_TO*1..3]->(target:Person {userId: $userId})
                 WHERE ALL(r IN rels WHERE r.status = 'ACTIVE'
                                       AND r.startDate <= localdatetime($now)
-                                      AND r.endDate >= localdatetime($now))
+                                      AND r.endDate > localdatetime($now))
                 RETURN [n IN nodes(path) | n.username + ' (' + n.role + ')'] AS chain
                 ORDER BY length(path) ASC
+                LIMIT 25
                 """;
 
         return neo4jClient.query(cypher)
@@ -226,6 +305,7 @@ public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
                        d.status AS status,
                        toString(d.createdAt) AS createdAt
                 ORDER BY d.createdAt DESC
+                LIMIT 200
                 """;
 
         return neo4jClient.query(cypher)
@@ -245,6 +325,7 @@ public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
                        p.fullName AS fullName,
                        p.role AS role
                 ORDER BY p.userId ASC
+                LIMIT 200
                 """;
 
         return neo4jClient.query(cypher)

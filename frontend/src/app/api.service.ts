@@ -36,6 +36,12 @@ export class ApiService {
     return this.http.post<AuthResponse>(`${this.base}/auth/register`, payload);
   }
 
+  logout(token: string): Observable<void> {
+    return this.http.post<void>(`${this.base}/auth/logout`, {}, {
+      headers: this.authHeaders(token),
+    });
+  }
+
   me(token: string): Observable<UserSummary> {
     return this.http.get<UserSummary>(`${this.base}/auth/me`, {
       headers: this.authHeaders(token),
@@ -60,9 +66,14 @@ export class ApiService {
     });
   }
 
-  revokeDelegation(token: string, delegationId: string): Observable<DelegationView> {
+  revokeDelegation(token: string, delegationId: string, reason?: string): Observable<DelegationView> {
+    let params = new HttpParams();
+    if (reason) {
+      params = params.set('reason', reason);
+    }
     return this.http.delete<DelegationView>(`${this.base}/delegations/${delegationId}`, {
       headers: this.authHeaders(token),
+      params,
     });
   }
 

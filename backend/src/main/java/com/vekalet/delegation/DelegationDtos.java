@@ -45,6 +45,12 @@ public final class DelegationDtos {
             String effectiveStatus,
             LocalDateTime createdAt
     ) {
+        /**
+         * Half-open validity interval [startDate, endDate):
+         *  - referenceTime < startDate  -> SCHEDULED
+         *  - startDate <= referenceTime < endDate -> ACTIVE
+         *  - referenceTime >= endDate   -> EXPIRED
+         */
         public static String computeEffectiveStatus(
                 String storedStatus,
                 LocalDateTime startDate,
@@ -57,7 +63,7 @@ public final class DelegationDtos {
             if (referenceTime.isBefore(startDate)) {
                 return "SCHEDULED";
             }
-            if (referenceTime.isAfter(endDate)) {
+            if (!referenceTime.isBefore(endDate)) {
                 return "EXPIRED";
             }
             return "ACTIVE";

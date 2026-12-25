@@ -405,6 +405,58 @@ button:disabled {
   cursor: pointer;
 }
 
+.btn-mini.confirm {
+  background: rgba(244, 63, 94, 0.45);
+  color: #fff;
+}
+
+.btn-mini.cancel {
+  background: transparent;
+  border-color: var(--border-strong);
+  color: var(--text-muted);
+}
+
+.confirm-inline {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.search-input {
+  padding: 7px 12px;
+  font-size: 12px;
+  min-width: 210px;
+}
+
+.filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.filter-pill {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.filter-pill.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
 .hint {
   color: var(--amber);
   font-size: 12px;

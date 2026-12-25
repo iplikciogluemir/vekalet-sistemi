@@ -221,11 +221,11 @@
 
             <div class="two-col">
               <label>
-                Başlangıç Tarihi
+                Başlangıç Tarihi (UTC)
                 <input name="startDate" type="datetime-local" [(ngModel)]="delegationForm.startDate" required />
               </label>
               <label>
-                Bitiş Tarihi
+                Bitiş Tarihi (UTC)
                 <input name="endDate" type="datetime-local" [(ngModel)]="delegationForm.endDate" required />
               </label>
             </div>
@@ -269,7 +269,7 @@
                 </select>
               </label>
               <label>
-                Referans Zaman (Opsiyonel)
+                Referans Zaman (UTC · Opsiyonel)
                 <input name="checkAt" type="datetime-local" [(ngModel)]="checkForm.at" />
               </label>
             </div>
@@ -328,7 +328,26 @@
         <div class="card-head">
           <div>
             <h2>Vekalet Kayıtları (Neo4j DELEGATED_TO)</h2>
-            <p>Tüm süreli vekalet ilişkileri ve anlık geçerlilik durumları</p>
+            <p>Geçerlilik aralığı <code class="mono">[startDate, endDate)</code> UTC olarak değerlendirilir</p>
+          </div>
+          <div class="filter-bar">
+            <input
+              type="search"
+              class="search-input"
+              placeholder="Kullanıcı veya sebep ara..."
+              [ngModel]="searchQuery()"
+              (ngModelChange)="searchQuery.set($event)" />
+            <div class="filter-pills">
+              @for (st of ['ALL', 'ACTIVE', 'SCHEDULED', 'EXPIRED', 'REVOKED']; track st) {
+                <button
+                  type="button"
+                  class="filter-pill"
+                  [class.active]="statusFilter() === st"
+                  (click)="statusFilter.set($any(st))">
+                  {{ st }}
+                </button>
+              }
+            </div>
           </div>
         </div>
 
@@ -338,15 +357,15 @@
               <tr>
                 <th>Vekalet Veren</th>
                 <th>Vekalet Alan</th>
-                <th>Başlangıç</th>
-                <th>Bitiş</th>
+                <th>Başlangıç (UTC)</th>
+                <th>Bitiş (UTC)</th>
                 <th>Sebep</th>
                 <th>Durum</th>
                 <th>İşlem</th>
               </tr>
             </thead>
             <tbody>
-              @for (d of delegations(); track d.delegationId) {
+              @for (d of filteredDelegations(); track d.delegationId) {
                 <tr>
                   <td>
                     <strong>{{ d.fromFullName }}</strong>
@@ -365,8 +384,15 @@
                     </span>
                   </td>
                   <td>
-                    @if (isTeamLead() && d.storedStatus === 'ACTIVE') {
-                      <button type="button" class="btn-mini" (click)="revoke(d.delegationId)">İptal Et</button>
+                    @if (canRevoke(d)) {
+                      @if (pendingRevokeId() === d.delegationId) {
+                        <div class="confirm-inline">
+                          <button type="button" class="btn-mini confirm" (click)="confirmRevoke(d.delegationId)">Onayla</button>
+                          <button type="button" class="btn-mini cancel" (click)="cancelRevoke()">Vazgeç</button>
+                        </div>
+                      } @else {
+                        <button type="button" class="btn-mini" (click)="requestRevoke(d.delegationId)">İptal Et</button>
+                      }
                     } @else {
                       <span class="muted">—</span>
                     }
@@ -374,7 +400,7 @@
                 </tr>
               } @empty {
                 <tr>
-                  <td colspan="7" class="empty-row">Henüz vekalet kaydı bulunmuyor.</td>
+                  <td colspan="7" class="empty-row">Filtreye uyan vekalet kaydı bulunmuyor.</td>
                 </tr>
               }
             </tbody>

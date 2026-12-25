@@ -1,4 +1,4 @@
 -------------------------------------------------------------------------------
 Test set: com.vekalet.VekaletUnitAndApiTest
 -------------------------------------------------------------------------------
-Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.945 s -- in com.vekalet.VekaletUnitAndApiTest
+Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.611 s -- in com.vekalet.VekaletUnitAndApiTest

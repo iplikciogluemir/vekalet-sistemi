@@ -38,25 +38,29 @@ public class DelegationController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Vekalet ver (TEAM_LEAD -> PO)", description = "Sadece TEAM_LEAD kullanicilar PO kullanicilara tarih araligi ile vekalet verebilir")
+    @Operation(summary = "Vekalet ver (TEAM_LEAD -> PO)", description = "Sadece TEAM_LEAD kullanicilar PO kullanicilara cakismayan tarih araligi ile vekalet verebilir")
     public DelegationView create(@Valid @RequestBody CreateDelegationRequest request, Authentication auth) {
         return delegationService.grantDelegation(auth.getName(), request);
     }
 
     @GetMapping
-    @Operation(summary = "Tum vekaletleri listele", description = "Neo4j uzerindeki tum DELEGATED_TO iliskilerini durumlariyla dondurur")
-    public List<DelegationView> listAll() {
-        return delegationService.listAllDelegations();
+    @Operation(summary = "Yetkili vekaletleri listele", description = "TEAM_LEAD ekip vekaletlerini, diger roller yalnizca kendi vekaletlerini gorur")
+    public List<DelegationView> listAll(Authentication auth) {
+        return delegationService.listDelegationsForActor(auth.getName());
     }
 
     @DeleteMapping("/{delegationId}")
-    @Operation(summary = "Vekalet iptal et", description = "Aktif bir vekaleti REVOKED durumuna ceker")
-    public DelegationView revoke(@PathVariable String delegationId, Authentication auth) {
-        return delegationService.revokeDelegation(auth.getName(), delegationId);
+    @Operation(summary = "Vekalet iptal et", description = "Yalnizca vekaleti veren TEAM_LEAD kendi vekaletini REVOKED durumuna ceker")
+    public DelegationView revoke(
+            @PathVariable String delegationId,
+            @RequestParam(required = false) String reason,
+            Authentication auth
+    ) {
+        return delegationService.revokeDelegation(auth.getName(), delegationId, reason);
     }
 
     @GetMapping("/check")
-    @Operation(summary = "Dinamik vekalet ve yetki sorgula", description = "Neo4j Cypher sorgusuyla kullanicinin su an aktif vekaleti olup olmadigini kontrol eder")
+    @Operation(summary = "Dinamik vekalet ve yetki sorgula", description = "Neo4j Cypher + H2 rol dogrulamasiyla aktif [start, end) vekaleti kontrol eder")
     public AuthorityCheckResponse checkAuthority(
             @RequestParam(required = false) Long userId,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime at,
@@ -66,13 +70,13 @@ public class DelegationController {
     }
 
     @GetMapping("/graph")
-    @Operation(summary = "Graph gorunumu", description = "Neo4j Person dugumleri ve DELEGATED_TO kenarlarini dondurur")
-    public GraphSnapshot graph() {
-        return delegationService.graphSnapshot();
+    @Operation(summary = "Graph gorunumu", description = "Kullanicinin yetkili oldugu Neo4j Person dugumleri ve DELEGATED_TO kenarlarini dondurur")
+    public GraphSnapshot graph(Authentication auth) {
+        return delegationService.graphSnapshotForActor(auth.getName());
     }
 
     @PostMapping("/protected-action")
-    @Operation(summary = "Korumali islem simule et", description = "TEAM_LEAD veya Neo4j uzerinde aktif vekaleti olan PO tarafindan calistirilabilir")
+    @Operation(summary = "Korumali islem simule et", description = "TEAM_LEAD veya Neo4j uzerinde dogrulanmis aktif vekaleti olan PO tarafindan calistirilabilir")
     public ProtectedActionResponse executeProtectedAction(
             @Valid @RequestBody ProtectedActionRequest request,
             Authentication auth

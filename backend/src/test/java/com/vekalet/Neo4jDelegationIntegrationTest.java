@@ -14,11 +14,15 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.neo4j.core.Neo4jClient;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Real Neo4j Cypher integration test. Runs automatically in GitHub Actions CI
@@ -37,8 +41,11 @@ class Neo4jDelegationIntegrationTest {
     @Autowired
     private Neo4jClient neo4jClient;
 
+    @Autowired
+    private Clock clock;
+
     @Test
-    @DisplayName("Gercek Neo4j uzerinde Person dugumu, DELEGATED_TO iliskisi ve Cypher aktiflik sorgusu")
+    @DisplayName("Gercek Neo4j uzerinde Person dugumu, cakisma engeli, [start, end) Cypher sorgusu ve iptal")
     void endToEndNeo4jCypherDelegation() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         AuthResponse tl = userService.register(new RegisterRequest(
@@ -55,23 +62,34 @@ class Neo4jDelegationIntegrationTest {
                 .orElse(0L);
         assertThat(neo4jPoCount).isEqualTo(1L);
 
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDateTime start = now.minusMinutes(10);
+        LocalDateTime end = now.plusHours(1);
+
         DelegationView created = delegationService.grantDelegation(
                 tl.user().username(),
-                new CreateDelegationRequest(po.user().id(), now.minusMinutes(10), now.plusHours(1), "CI Neo4j IT")
+                new CreateDelegationRequest(po.user().id(), start, end, "CI Neo4j IT")
         );
+
+        // Cakisan ikinci vekalet Neo4j uzerinde 409 Conflict ile reddedilmeli
+        assertThatThrownBy(() -> delegationService.grantDelegation(
+                tl.user().username(),
+                new CreateDelegationRequest(po.user().id(), now, end.plusHours(1), "Overlap IT")
+        ))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
 
         AuthorityCheckResponse activeCheck = delegationService.checkAuthority(po.user().username(), po.user().id(), now);
         assertThat(activeCheck.hasActiveDelegation()).isTrue();
         assertThat(activeCheck.authoritySource()).isEqualTo("DELEGATED_AUTHORITY");
         assertThat(activeCheck.authorityChains()).isNotEmpty();
 
-        AuthorityCheckResponse expiredCheck = delegationService.checkAuthority(
-                po.user().username(), po.user().id(), now.plusHours(5)
-        );
-        assertThat(expiredCheck.hasActiveDelegation()).isFalse();
+        // Tam bitis siniri [start, end) -> artik aktif degil
+        AuthorityCheckResponse exactEndCheck = delegationService.checkAuthority(po.user().username(), po.user().id(), end);
+        assertThat(exactEndCheck.hasActiveDelegation()).isFalse();
 
-        delegationService.revokeDelegation(tl.user().username(), created.delegationId());
+        delegationService.revokeDelegation(tl.user().username(), created.delegationId(), "IT revoke");
         AuthorityCheckResponse revokedCheck = delegationService.checkAuthority(po.user().username(), po.user().id(), now);
         assertThat(revokedCheck.hasActiveDelegation()).isFalse();
     }

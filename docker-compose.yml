@@ -1,17 +1,28 @@
+# ==============================================================================
+# Local Development Stack (All host ports bound strictly to 127.0.0.1)
+# For production, combine with docker-compose.prod.yml and real secrets via .env
+# ==============================================================================
 services:
   neo4j:
     image: neo4j:5.26-community
     container_name: vekalet-neo4j
+    restart: unless-stopped
     ports:
-      - "7474:7474"
-      - "7687:7687"
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
     environment:
-      NEO4J_AUTH: neo4j/vekalet123
+      NEO4J_AUTH: "${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-vekalet123}"
       NEO4J_PLUGINS: '["apoc"]'
     volumes:
       - neo4j_data:/data
+    networks:
+      - internal
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
     healthcheck:
-      test: ["CMD-SHELL", "cypher-shell -u neo4j -p vekalet123 'RETURN 1' || exit 1"]
+      test: ["CMD-SHELL", "cypher-shell -u ${NEO4J_USER:-neo4j} -p ${NEO4J_PASSWORD:-vekalet123} 'RETURN 1' || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 20
@@ -19,14 +30,21 @@ services:
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.17.4
     container_name: vekalet-elasticsearch
+    restart: unless-stopped
     environment:
       - discovery.type=single-node
       - xpack.security.enabled=false
       - ES_JAVA_OPTS=-Xms512m -Xmx512m
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
     volumes:
       - es_data:/usr/share/elasticsearch/data
+    networks:
+      - internal
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
       interval: 10s
@@ -36,13 +54,20 @@ services:
   logstash:
     image: docker.elastic.co/logstash/logstash:8.17.4
     container_name: vekalet-logstash
+    restart: unless-stopped
     environment:
       LS_JAVA_OPTS: "-Xms256m -Xmx256m"
       ELASTICSEARCH_URL: "http://elasticsearch:9200"
     ports:
-      - "${LOGSTASH_PORT:-5050}:5050"
+      - "127.0.0.1:${LOGSTASH_PORT:-5050}:5050"
     volumes:
       - ./elk/logstash/vekalet.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+    networks:
+      - internal
+    deploy:
+      resources:
+        limits:
+          memory: 768M
     depends_on:
       elasticsearch:
         condition: service_healthy
@@ -50,10 +75,17 @@ services:
   kibana:
     image: docker.elastic.co/kibana/kibana:8.17.4
     container_name: vekalet-kibana
+    restart: unless-stopped
     ports:
-      - "5601:5601"
+      - "127.0.0.1:5601:5601"
     environment:
       ELASTICSEARCH_HOSTS: '["http://elasticsearch:9200"]'
+    networks:
+      - internal
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
     depends_on:
       elasticsearch:
         condition: service_healthy
@@ -73,6 +105,8 @@ services:
       - ./elk:/app/elk:ro
       - ./scripts/setup-kibana.py:/app/scripts/setup-kibana.py:ro
     command: ["python3", "/app/scripts/setup-kibana.py"]
+    networks:
+      - internal
     depends_on:
       elasticsearch:
         condition: service_healthy
@@ -84,15 +118,30 @@ services:
     build:
       context: ./backend
     container_name: vekalet-backend
+    restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       NEO4J_URI: bolt://neo4j:7687
-      NEO4J_USER: neo4j
-      NEO4J_PASSWORD: vekalet123
+      NEO4J_USER: "${NEO4J_USER:-neo4j}"
+      NEO4J_PASSWORD: "${NEO4J_PASSWORD:-vekalet123}"
+      JWT_SECRET: "${JWT_SECRET:-local-dev-only-change-before-deploy-vekalet-java25-neo4j!}"
+      JWT_EXPIRATION_MINUTES: "${JWT_EXPIRATION_MINUTES:-60}"
       LOGSTASH_HOST: logstash
       LOGSTASH_PORT: 5050
-      CORS_ALLOWED_ORIGINS: http://localhost:4200,http://127.0.0.1:4200
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-http://localhost:4200,http://127.0.0.1:4200}"
+      DEMO_SEED_ENABLED: "${DEMO_SEED_ENABLED:-true}"
+      DEMO_USER_PASSWORD: "${DEMO_USER_PASSWORD:-Demo1234!}"
+      H2_CONSOLE_ENABLED: "${H2_CONSOLE_ENABLED:-true}"
+      H2_WEB_ALLOW_OTHERS: "true"
+      SWAGGER_ENABLED: "${SWAGGER_ENABLED:-true}"
+    networks:
+      - edge
+      - internal
+    deploy:
+      resources:
+        limits:
+          memory: 768M
     depends_on:
       neo4j:
         condition: service_healthy
@@ -108,11 +157,24 @@ services:
     build:
       context: ./frontend
     container_name: vekalet-frontend
+    restart: unless-stopped
     ports:
-      - "4200:80"
+      - "127.0.0.1:4200:8080"
+    networks:
+      - edge
+    deploy:
+      resources:
+        limits:
+          memory: 256M
     depends_on:
       backend:
         condition: service_healthy
+
+networks:
+  edge:
+    driver: bridge
+  internal:
+    driver: bridge
 
 volumes:
   neo4j_data:

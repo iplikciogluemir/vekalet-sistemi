@@ -1,0 +1,52 @@
+# ==============================================================================
+# Production Hardened Overlay
+# Kullanim: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# Tum parolalar ve JWT_SECRET ortam degiskeninden / secret manager'dan gelmelidir.
+# ==============================================================================
+services:
+  neo4j:
+    ports: !reset []
+    environment:
+      NEO4J_AUTH: "${NEO4J_USER:?NEO4J_USER required}/${NEO4J_PASSWORD:?NEO4J_PASSWORD required}"
+
+  elasticsearch:
+    ports: !reset []
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=true
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?ELASTIC_PASSWORD required}
+      - ES_JAVA_OPTS=-Xms1g -Xmx1g
+
+  logstash:
+    ports: !reset []
+
+  kibana:
+    ports: !reset []
+    environment:
+      ELASTICSEARCH_HOSTS: '["http://elasticsearch:9200"]'
+      ELASTICSEARCH_USERNAME: kibana_system
+      ELASTICSEARCH_PASSWORD: "${KIBANA_SYSTEM_PASSWORD:?KIBANA_SYSTEM_PASSWORD required}"
+
+  backend:
+    ports: !reset []
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      JWT_SECRET: "${JWT_SECRET:?JWT_SECRET required}"
+      NEO4J_USER: "${NEO4J_USER:?NEO4J_USER required}"
+      NEO4J_PASSWORD: "${NEO4J_PASSWORD:?NEO4J_PASSWORD required}"
+      DB_URL: "${DB_URL:?DB_URL required}"
+      DB_USER: "${DB_USER:?DB_USER required}"
+      DB_PASSWORD: "${DB_PASSWORD:?DB_PASSWORD required}"
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:?CORS_ALLOWED_ORIGINS required}"
+      DEMO_SEED_ENABLED: "false"
+      H2_CONSOLE_ENABLED: "false"
+      H2_WEB_ALLOW_OTHERS: "false"
+      SWAGGER_ENABLED: "false"
+
+  frontend:
+    ports:
+      - "127.0.0.1:4200:8080"
+
+networks:
+  internal:
+    internal: true

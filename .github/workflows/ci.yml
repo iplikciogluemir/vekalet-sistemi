@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    name: Secret Scanning (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  backend-and-frontend:
+    name: Backend (Java 25 + Neo4j) & Frontend (Angular)
+    runs-on: ubuntu-latest
+    services:
+      neo4j:
+        image: neo4j:5.26-community
+        env:
+          NEO4J_AUTH: neo4j/vekalet123
+        ports:
+          - 7687:7687
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p vekalet123 'RETURN 1'"
+          --health-interval 10s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+
+      - name: Run Backend Security, Domain & Real Neo4j Cypher Integration Tests
+        run: mvn -B verify -f backend/pom.xml
+        env:
+          NEO4J_IT: "true"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build Angular Production Bundle
+        working-directory: frontend
+        run: npm ci && npm run build
+
+  e2e-stack:
+    name: Full Stack E2E (Docker Compose + ELK + Kibana)
+    needs: backend-and-frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Compose Profiles
+        run: |
+          docker compose config -q
+          JWT_SECRET=ci-placeholder-secret-at-least-32-chars \
+          NEO4J_USER=neo4j NEO4J_PASSWORD=ci-pass \
+          ELASTIC_PASSWORD=ci-es KIBANA_SYSTEM_PASSWORD=ci-kb \
+          DB_URL=jdbc:postgresql://db:5432/v DB_USER=u DB_PASSWORD=p \
+          CORS_ALLOWED_ORIGINS=https://example.com \
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
+
+      - name: Start Full Stack
+        run: docker compose up -d --build
+
+      - name: Verify API, Delegation Flow, Kibana Panel & Elasticsearch Logs
+        run: |
+          curl -sf --retry 40 --retry-delay 5 --retry-all-errors http://127.0.0.1:4200/api/welcome | grep -q "Merhaba"
+          curl -sf --retry 40 --retry-delay 5 --retry-all-errors -H 'Content-Type: application/json' \
+            -d '{"username":"tl","password":"Demo1234!"}' http://127.0.0.1:4200/api/auth/login > /dev/null
+          curl -sf --retry 40 --retry-delay 5 --retry-all-errors http://127.0.0.1:5601/api/saved_objects/dashboard/vekalet-takip > /dev/null
+          curl -sf --retry 25 --retry-delay 5 --retry-all-errors 'http://127.0.0.1:9200/vekalet-logs-*/_search?q=eventType:USER_LOGIN' | grep -q SUCCESS
+
+      - name: Dump Logs on Failure
+        if: failure()
+        run: docker compose logs --tail 100

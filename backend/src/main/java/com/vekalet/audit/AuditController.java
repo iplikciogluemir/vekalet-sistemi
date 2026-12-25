@@ -2,6 +2,7 @@ package com.vekalet.audit;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -21,8 +22,13 @@ public class AuditController {
     }
 
     @GetMapping("/recent")
-    @Operation(summary = "Son denetim kayitlari", description = "Logstash/ELK'ye gonderilen son olaylari dondurur")
-    public List<AuditEvent> recent(@RequestParam(defaultValue = "25") int limit) {
-        return auditService.recent(limit);
+    @Operation(
+            summary = "Son denetim kayitlari",
+            description = "TEAM_LEAD tum sistem olaylarini, diger roller yalnizca kendilerini ilgilendiren kayitlari gorur"
+    )
+    public List<AuditEvent> recent(@RequestParam(defaultValue = "25") int limit, Authentication authentication) {
+        boolean isTeamLead = authentication.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_TEAM_LEAD".equals(a.getAuthority()));
+        return auditService.recent(limit, authentication.getName(), isTeamLead);
     }
 }

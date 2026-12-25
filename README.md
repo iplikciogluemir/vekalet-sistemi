@@ -14,12 +14,11 @@ Kurumsal bir hiyerarşide (`TEAM_LEAD`, `PO`, `USER`) kişilerin yetkilerini **g
 
 ## Öne Çıkan Özellikler
 
-- **Polyglot Persistence (H2 + Neo4j):** Kimlik, parola (BCrypt) ve rol verileri **H2 In-Memory** ilişkisel veritabanında (`users`, `roles`); kullanıcılar arası süreli vekalet ilişkileri (`(:Person)-[:DELEGATED_TO]->(:Person)`) aynı `userId` ile **Neo4j Graph** üzerinde tutulur.
-- **Sıkı Kurumsal Rol Kısıtı:** Yalnızca `TEAM_LEAD` rolündeki kullanıcılar, `PO` rolündeki kullanıcılara geçerli bir tarih aralığı (`LocalDateTime startDate` – `endDate`) ile vekalet verebilir. Kural ihlalleri reddedilir ve güvenlik denetimi için ELK'ye `DELEGATION_REJECTED` olarak loglanır.
-- **Dinamik Cypher Yetki Kontrolü:** Her yetki sorgusunda (`GET /api/delegations/check`) ve korumalı işlemde (`POST /api/delegations/protected-action`), Neo4j üzerinde canlı Cypher sorgusu çalışarak *"X kişisinin şu an aktif bir vekaleti var mı?"* sorusu milisaniyeler içinde yanıtlanır.
-- **Uçtan Uca ELK İzlenebilirliği:** `Logback` → `Logstash (JSON / TCP :5050)` → `Elasticsearch (vekalet-logs-*)` → **Kibana "Vekalet Takip Paneli"** otomatik olarak yapılandırılır.
-- **Modern Java 25 LTS:** Virtual Threads (`spring.threads.virtual.enabled=true`), Sealed Interfaces + Exhaustive Pattern Matching `switch`, Records, Unnamed Variables (`_`) ve Text Block Cypher sorguları.
-- **İnteraktif Angular 20 Dashboard:** Giriş/Kayıt, tek tıkla demo kullanıcılar, canlı **SVG Neo4j Graph görselleştirici**, vekalet verme/iptal, Cypher yetki sorgulama, korumalı onay simülatörü ve canlı ELK denetim akışı.
+- **Polyglot Persistence & Cross-DB Güvenlik (H2/PostgreSQL + Neo4j):** Kimlik, BCrypt parola ve aktif rol verileri ilişkisel veritabanında (`users`, `roles`); süreli vekalet ilişkileri (`(:Person)-[:DELEGATED_TO]->(:Person)`) aynı `userId` ile **Neo4j 5** üzerinde benzersizlik kısıtları ve indekslerle tutulur. Kayıt sırasında Neo4j başarısız olursa H2 işlemi otomatik rollback edilir; yetki kontrolünde H2'deki güncel rol doğrulanır (**fail-closed**).
+- **Sıkı Kurumsal Domain Kuralları:** Yalnızca `TEAM_LEAD → PO` doğrudan vekalet verilebilir (alt vekalet devri kapalı), döngüler ve çakışan aktif vekaletler (`409 Conflict`) yazma anında engellenir, maksimum süre politikası (`90 gün`) ve yarı açık UTC zaman sınırı (`[startDate, endDate)`) uygulanır.
+- **Kaynak Bazlı Yetkilendirme & Güvenlik Sertleştirmesi:** Sahiplik kontrolü (IDOR koruması — bir vekaleti sadece onu veren `TEAM_LEAD` iptal edebilir), kısa ömürlü `HS256` JWT + sunucu tarafında `jti` iptali (`POST /api/auth/logout`), giriş/kayıt hız sınırlayıcı (`429`), `X-Request-Id` korelasyon takibi, güvenlik HTTP başlıkları (CSP, nosniff, frame-deny) ve non-root Docker konteynerleri.
+- **Uçtan Uca ELK İzlenebilirliği:** `Logback` → `Logstash (JSON / TCP :5050)` → `Elasticsearch (vekalet-logs-*)` → **Kibana "Vekalet Takip Paneli"** otomatik olarak kurulur.
+- **Modern Java 25 LTS & Angular 20 Dashboard:** Virtual Threads, Sealed Interfaces + Pattern Matching `switch`, Records, Unnamed Variables (`_`), interaktif SVG Neo4j Graph görselleştirici, durum/metin filtreleme ve satır içi iptal onayı.
 
 ---
 
@@ -27,82 +26,65 @@ Kurumsal bir hiyerarşide (`TEAM_LEAD`, `PO`, `USER`) kişilerin yetkilerini **g
 
 ```mermaid
 flowchart LR
-    User["Kullanıcı / Tarayıcı"] --> FE["Angular 20 Dashboard\nhttp://localhost:4200"]
-    FE -->|/api/* + JWT| BE["Spring Boot 3.5 API\nJava 25 + Virtual Threads\nhttp://localhost:8080"]
-    BE -->|JPA / BCrypt| H2[("H2 Database\n/h2-console")]
-    BE -->|Bolt :7687 / Cypher| NEO[("Neo4j 5 Graph DB\nhttp://localhost:7474")]
+    User["Kullanıcı / Tarayıcı"] --> FE["Angular 20 Dashboard\nNginx Non-Root (:4200)"]
+    FE -->|/api/* + JWT| BE["Spring Boot 3.5 API\nJava 25 + Virtual Threads"]
+    BE -->|JPA / BCrypt| H2[("H2 Dev / PostgreSQL Prod\nusers & roles")]
+    BE -->|Bolt :7687 / Cypher| NEO[("Neo4j 5 Graph DB\n[internal network]")]
     BE -.->|Async JSON Log\nTCP :5050| LS["Logstash"]
-    LS --> ES[("Elasticsearch\n:9200")]
-    ES --> KB["Kibana\nVekalet Takip Paneli\nhttp://localhost:5601"]
+    LS --> ES[("Elasticsearch\nvekalet-logs-*")]
+    ES --> KB["Kibana\nVekalet Takip Paneli"]
 ```
 
-Detaylı ER + Graph veri şemaları ve Cypher sorguları için [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) dosyasına göz atabilirsiniz.
+Detaylı domain karar tablosu, ER + Graph şemaları, Cypher sorguları ve tehdit modeli için [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) dosyasına göz atabilirsiniz.
 
 ---
 
-## Hızlı Başlangıç (Tek Komut — Docker Compose)
+## Hızlı Başlangıç (Lokal Geliştirme — Docker Compose)
 
-Tüm yığını (**Neo4j + Elasticsearch + Logstash + Kibana + Otomatik Kibana Paneli + Spring Boot Backend + Angular Frontend**) tek komutla ayağa kaldırın:
+> Tüm lokal geliştirme portları güvenlik gereği yalnızca `127.0.0.1` arayüzüne bağlanır. Ortam değişkenlerini özelleştirmek için `.env.example` dosyasını `.env` olarak kopyalayabilirsiniz.
 
 ```bash
+cp .env.example .env   # (Opsiyonel: özel lokal parolalar belirlemek için)
 docker compose up -d --build
 ```
 
-Servisler hazır olduğunda erişim adresleri:
+Servisler hazır olduğunda yerel erişim adresleri:
 
 | Bileşen | Adres | Açıklama |
 |---|---|---|
-| **Angular Dashboard** | http://localhost:4200 | Ana yönetim arayüzü |
-| **Backend API & İlk API** | http://localhost:8080/api/welcome | `"Merhaba, sisteme hoş geldin!"` |
-| **Swagger / OpenAPI** | http://localhost:8080/swagger-ui.html | İnteraktif API dokümantasyonu |
-| **H2 Console** | http://localhost:8080/h2-console | JDBC URL: `jdbc:h2:mem:vekaletdb` · User: `sa` · Pass: *(boş)* |
-| **Neo4j Browser** | http://localhost:7474 | User: `neo4j` · Pass: `vekalet123` |
-| **Kibana Vekalet Paneli** | http://localhost:5601/app/dashboards#/view/vekalet-takip | Canlı JSON denetim dashboard'u |
+| **Angular Dashboard** | http://127.0.0.1:4200 | Ana yönetim arayüzü |
+| **İlk API (Welcome)** | http://127.0.0.1:8080/api/welcome | `"Merhaba, sisteme hoş geldin!"` |
+| **Swagger / OpenAPI** | http://127.0.0.1:8080/swagger-ui.html | İnteraktif API dokümantasyonu |
+| **H2 Console** | http://127.0.0.1:8080/h2-console | JDBC: `jdbc:h2:mem:vekaletdb` · User: `sa` · Pass: *(boş)* |
+| **Neo4j Browser** | http://127.0.0.1:7474 | User: `neo4j` · Pass: `vekalet123` *(lokal dev)* |
+| **Kibana Vekalet Paneli** | http://127.0.0.1:5601/app/dashboards#/view/vekalet-takip | Canlı JSON denetim dashboard'u |
 
-### Hazır Demo Hesapları
+### Lokal Demo Hesapları *(Sadece Geliştirme Ortamı — Prod'da Kapalıdır)*
 
-Uygulama açılışta 3 rolü ve örnek vekalet ilişkisiyle demo kullanıcıları otomatik oluşturur (tüm şifreler: `Demo1234!`):
+Açılışta `DEMO_SEED_ENABLED=true` iken 3 rol ve örnek vekalet otomatik oluşturulur (varsayılan lokal şifre: `Demo1234!`):
 
 | Kullanıcı Adı | Ad Soyad | Rol | Test Senaryosu |
 |---|---|---|---|
-| `tl` | Emir Yılmaz | `TEAM_LEAD` | PO'lara süreli vekalet verebilir ve iptal edebilir |
-| `tl_selin` | Selin Kaya | `TEAM_LEAD` | İkinci takım lideri |
+| `tl` | Emir Yılmaz | `TEAM_LEAD` | `PO`'lara süreli vekalet verebilir ve kendi vekaletlerini iptal edebilir |
+| `tl_selin` | Selin Kaya | `TEAM_LEAD` | Sahiplik (IDOR) testi — `tl`'nin vekaletini iptal edemez (`403`) |
 | `po` | Ayşe Demir | `PO` | Başlangıçta `tl`'den aktif vekaleti vardır; korumalı işlemi onaylayabilir |
-| `po_can` | Can Öztürk | `PO` | Başlangıçta vekaleti yoktur; önce 403 alır, vekalet alınca onaylar |
-| `user` | Mehmet Aydın | `USER` | Vekalet veremez ve alamaz (rol kısıtı + ELK `DELEGATION_REJECTED` testi) |
+| `po_can` | Can Öztürk | `PO` | Başlangıçta vekaleti yoktur; önce `403` alır, vekalet alınca onaylar |
+| `user` | Mehmet Aydın | `USER` | Vekalet veremez/alamaz; başka kullanıcıların vekaletini sorgulayamaz (`403`) |
 
 ---
 
-## Lokal Geliştirme (Neo4j Desktop & Manuel ELK ile)
+## Production Profili (Sertleştirilmiş Dağıtım)
 
-Docker yerine bileşenleri yerel makinenizde çalıştırmak için:
+Production ortamında `application-prod.properties` ve `docker-compose.prod.yml` katmanı kullanılır:
+- H2 Console, Swagger UI ve demo tohumlama **kapatılır**.
+- `JWT_SECRET`, `NEO4J_PASSWORD`, `DB_URL`, `ELASTIC_PASSWORD`, `KIBANA_SYSTEM_PASSWORD` ve `CORS_ALLOWED_ORIGINS` ortam değişkenleri/Secret Manager üzerinden **zorunlu** tutulur (eksikse uygulama açılmaz).
+- Neo4j, Elasticsearch, Logstash, Kibana ve Backend portları host'a açılmaz (`internal: true` Docker ağı).
+- Elasticsearch kimlik doğrulaması (`xpack.security.enabled=true`) etkinleştirilir.
 
-### 1. Gereksinimler
-- **Java 25 (LTS)** (Eclipse Temurin 25) & **Maven 3.9+**
-- **Neo4j Desktop / Neo4j 5** (`bolt://localhost:7687`, kullanıcı `neo4j`, şifre `vekalet123`)
-- **ELK Stack** (opsiyonel — Logstash `elk/logstash/vekalet.conf` ile `:5050` portunu dinler)
-- **Node.js 22+** (Angular arayüzü için)
-
-### 2. Backend'i Başlatma
 ```bash
-cd backend
-mvn spring-boot:run
+# Tum gizli degiskenleri .env veya secret manager ile sagladiktan sonra:
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
-> Farklı Neo4j veya Logstash bilgileri kullanıyorsanız `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD`, `LOGSTASH_HOST`, `LOGSTASH_PORT` ortam değişkenleriyle `application.properties` değerlerini geçersiz kılabilirsiniz.
-
-### 3. Kibana "Vekalet Takip Paneli"ni Otomatik Yükleme
-Lokal Elasticsearch (`:9200`) ve Kibana (`:5601`) çalışıyorken:
-```bash
-python3 scripts/setup-kibana.py
-```
-
-### 4. Angular Arayüzünü Başlatma
-```bash
-cd frontend
-npm install
-npm start
-```
-Arayüz `http://localhost:4200` adresinde açılır ve `/api` isteklerini otomatik olarak `http://localhost:8080` adresine yönlendirir.
 
 ---
 
@@ -111,34 +93,35 @@ Arayüz `http://localhost:4200` adresinde açılır ve `/api` isteklerini otomat
 | Metod | Endpoint | Yetki | Açıklama |
 |---|---|---|---|
 | `GET` | `/api/welcome` | Açık | `"Merhaba, sisteme hoş geldin!"` + Java 25 & Virtual Threads bilgisi |
-| `POST` | `/api/auth/register` | Açık | H2'ye BCrypt ile kaydeder + aynı `userId` ile Neo4j `Person` düğümü oluşturur |
-| `POST` | `/api/auth/login` | Açık | Kimlik doğrulama & JWT Bearer token üretimi |
+| `POST` | `/api/auth/register` | Açık (Rate-Limited) | H2'ye BCrypt ile kaydeder + aynı `userId` ile Neo4j `Person` düğümü oluşturur |
+| `POST` | `/api/auth/login` | Açık (Rate-Limited) | Kimlik doğrulama & `jti` içeren kısa ömürlü `HS256` JWT üretimi |
+| `POST` | `/api/auth/logout` | JWT | Mevcut JWT'yi (`jti`) sunucu tarafında anında iptal eder |
 | `GET` | `/api/auth/me` | JWT | Aktif oturum kullanıcısını döner |
-| `GET` | `/api/users` | JWT | Tüm kullanıcıları ve rollerini listeler |
-| `POST` | `/api/delegations` | JWT (`TEAM_LEAD`) | `TEAM_LEAD → PO` süreli vekalet oluşturur (Neo4j `DELEGATED_TO`) |
-| `GET` | `/api/delegations` | JWT | Tüm vekalet kayıtlarını güncel durumlarıyla (`ACTIVE`, `SCHEDULED`, `EXPIRED`, `REVOKED`) listeler |
-| `DELETE` | `/api/delegations/{id}` | JWT (`TEAM_LEAD`) | Aktif vekaleti iptal eder (`REVOKED`) |
-| `GET` | `/api/delegations/check?userId=&at=` | JWT | Neo4j Cypher ile dinamik aktif vekalet ve yetki zinciri sorgular |
-| `GET` | `/api/delegations/graph` | JWT | Neo4j `Person` düğümleri ve `DELEGATED_TO` kenarlarının graf anlık görüntüsü |
+| `GET` | `/api/users` | JWT | `TEAM_LEAD` tüm ekibi, diğer roller yalnızca kendi kaydını görür |
+| `POST` | `/api/delegations` | JWT (`TEAM_LEAD`) | `TEAM_LEAD → PO` çakışmayan süreli vekalet oluşturur (Neo4j) |
+| `GET` | `/api/delegations` | JWT | Yetkili olunan vekalet kayıtlarını güncel durumlarıyla listeler |
+| `DELETE` | `/api/delegations/{id}` | JWT (Sahip `TEAM_LEAD`) | Yalnızca vekaleti veren `TEAM_LEAD` kendi vekaletini iptal eder (`REVOKED`) |
+| `GET` | `/api/delegations/check?userId=&at=` | JWT | Neo4j Cypher + H2 rol çapraz kontrolüyle `[start, end)` aktif yetki sorgular |
+| `GET` | `/api/delegations/graph` | JWT | Kullanıcının yetkili olduğu Neo4j `Person` ve `DELEGATED_TO` graf görüntüsü |
 | `POST` | `/api/delegations/protected-action` | JWT | `TEAM_LEAD` veya aktif vekaletli `PO` için korumalı onay işlemi simülasyonu |
-| `GET` | `/api/audit/recent` | JWT | ELK'ye akan son yapılandırılmış denetim olayları |
+| `GET` | `/api/audit/recent` | JWT | `TEAM_LEAD` tüm olayları, diğer roller yalnızca kendi olaylarını görür |
 
 ---
 
 ## Test ve Doğrulama
 
 ```bash
-# 1. Backend birim ve API akış testleri (H2 + JWT + rol kısıtları + dinamik yetki kontrolü)
+# 1. Backend birim, güvenlik (IDOR, JWT iptali, rate-limit, fail-closed) ve domain testleri
 mvn -B test -f backend/pom.xml
 
-# 2. Gerçek Neo4j Cypher entegrasyon testi (Neo4j localhost:7687 ayaktayken)
+# 2. Gerçek Neo4j Cypher entegrasyon testi (Neo4j 127.0.0.1:7687 ayaktayken)
 NEO4J_IT=true mvn -B verify -f backend/pom.xml
 
-# 3. Frontend production build kontrolü
+# 3. Frontend production build
 cd frontend && npm ci && npm run build
 
-# 4. Canlı ortam smoke testi (backend ayaktayken)
-./scripts/dev-check.sh
+# 4. Canlı ortam smoke testi
+BASE_URL=http://127.0.0.1:4200 ./scripts/dev-check.sh
 ```
 
 ---
@@ -147,20 +130,15 @@ cd frontend && npm ci && npm run build
 
 ```text
 vekalet/
-├── backend/                     # Java 25 + Spring Boot 3.5 API (H2, Neo4j, JWT, Logstash)
-│   ├── src/main/java/com/vekalet/
-│   │   ├── api/                 # /api/welcome ilk adım endpoint'i
-│   │   ├── audit/               # Yapılandırılmış ELK JSON audit servisi
-│   │   ├── config/              # Security, JWT, H2/Neo4j Persistence, Swagger, Error Handling
-│   │   ├── delegation/          # Neo4j Person/Cypher Gateway, Java 25 sealed kurallar, Dinamik Yetki
-│   │   └── user/                # H2 User & Role entity'leri, Auth, DemoDataSeeder
-│   └── src/test/java/com/vekalet/
-├── frontend/                    # Angular 20 Dashboard + İnteraktif SVG Neo4j Graph
-├── elk/                         # Elasticsearch index template, Logstash pipeline, Kibana paneli
-├── docs/                        # Mimari, ER & Graph şema çizimleri, Cypher referansı
+├── backend/                     # Java 25 + Spring Boot 3.5 API (H2/JPA, Neo4j, JWT, RateLimit, Logstash)
+├── frontend/                    # Angular 20 Dashboard + İnteraktif SVG Neo4j Graph + Nginx Hardened
+├── elk/                         # Elasticsearch index template, Logstash (:5050), Kibana 8.17 paneli
+├── docs/                        # Mimari, domain kuralları, ER/Graph şemaları ve tehdit modeli
 ├── scripts/                     # Kibana otomatik kurulum ve smoke-test betikleri
-├── docker-compose.yml           # Tüm stack tek komut kurulum
-└── .github/workflows/ci.yml     # GitHub Actions CI/CD (Java 25 + Neo4j + Angular + E2E ELK)
+├── .env.example                 # Güvenli ortam değişkeni şablonu
+├── docker-compose.yml           # Lokal geliştirme yığını (127.0.0.1 izole portlar + ağ ayrımı)
+├── docker-compose.prod.yml      # Sertleştirilmiş production overlay
+└── .github/workflows/ci.yml     # CI/CD: Gitleaks Secret Scan + Java 25 + Neo4j IT + Angular + E2E
 ```
 
 ---

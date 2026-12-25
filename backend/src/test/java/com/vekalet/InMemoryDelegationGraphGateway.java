@@ -7,11 +7,15 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -21,6 +25,7 @@ public class InMemoryDelegationGraphGateway implements DelegationGraphGateway {
 
     private final Map<Long, GraphNode> persons = new ConcurrentHashMap<>();
     private final List<StoredEdge> edges = new CopyOnWriteArrayList<>();
+    private volatile boolean simulateFailure = false;
 
     private record StoredEdge(
             String delegationId,
@@ -56,11 +61,63 @@ public class InMemoryDelegationGraphGateway implements DelegationGraphGateway {
     public void clear() {
         persons.clear();
         edges.clear();
+        simulateFailure = false;
+    }
+
+    public void setSimulateFailure(boolean simulateFailure) {
+        this.simulateFailure = simulateFailure;
+    }
+
+    private void checkHealthy() {
+        if (simulateFailure) {
+            throw new IllegalStateException("Simulated Neo4j outage");
+        }
     }
 
     @Override
     public void upsertPerson(Long userId, String username, String fullName, String role) {
+        checkHealthy();
         persons.put(userId, new GraphNode(userId, username, fullName, role));
+    }
+
+    @Override
+    public boolean wouldCreateCycle(Long fromUserId, Long toUserId) {
+        checkHealthy();
+        if (fromUserId.equals(toUserId)) {
+            return true;
+        }
+        Set<Long> visited = new HashSet<>();
+        Queue<Long> queue = new ArrayDeque<>();
+        queue.add(toUserId);
+        while (!queue.isEmpty()) {
+            Long current = queue.poll();
+            if (current.equals(fromUserId)) {
+                return true;
+            }
+            if (!visited.add(current)) {
+                continue;
+            }
+            for (StoredEdge e : edges) {
+                if ("ACTIVE".equals(e.status()) && e.from().userId().equals(current)) {
+                    queue.add(e.to().userId());
+                }
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public boolean hasActiveOverlappingDelegation(
+            Long fromUserId,
+            Long toUserId,
+            LocalDateTime startDate,
+            LocalDateTime endDate
+    ) {
+        checkHealthy();
+        return edges.stream()
+                .filter(e -> "ACTIVE".equals(e.status()))
+                .filter(e -> e.from().userId().equals(fromUserId) && e.to().userId().equals(toUserId))
+                .anyMatch(e -> e.startDate().isBefore(endDate) && e.endDate().isAfter(startDate));
     }
 
     @Override
@@ -73,15 +130,26 @@ public class InMemoryDelegationGraphGateway implements DelegationGraphGateway {
             String reason,
             LocalDateTime createdAt
     ) {
+        checkHealthy();
         persons.put(from.userId(), from);
         persons.put(to.userId(), to);
         var edge = new StoredEdge(delegationId, from, to, startDate, endDate, reason, "ACTIVE", createdAt);
         edges.add(edge);
-        return edge.toView(LocalDateTime.now());
+        return edge.toView(createdAt);
     }
 
     @Override
-    public Optional<DelegationView> revokeDelegation(String delegationId, LocalDateTime revokedAt) {
+    public Optional<DelegationView> findDelegationById(String delegationId, LocalDateTime referenceTime) {
+        checkHealthy();
+        return edges.stream()
+                .filter(e -> e.delegationId().equals(delegationId))
+                .findFirst()
+                .map(e -> e.toView(referenceTime));
+    }
+
+    @Override
+    public Optional<DelegationView> revokeDelegation(String delegationId, LocalDateTime revokedAt, String revokeReason) {
+        checkHealthy();
         for (int i = 0; i < edges.size(); i++) {
             StoredEdge current = edges.get(i);
             if (current.delegationId().equals(delegationId)) {
@@ -104,10 +172,12 @@ public class InMemoryDelegationGraphGateway implements DelegationGraphGateway {
 
     @Override
     public List<DelegationView> findActiveDelegationsForUser(Long userId, LocalDateTime at) {
+        checkHealthy();
+        // Half-open [startDate, endDate): startDate <= at < endDate
         return edges.stream()
                 .filter(e -> e.to().userId().equals(userId))
                 .filter(e -> "ACTIVE".equals(e.status()))
-                .filter(e -> !at.isBefore(e.startDate()) && !at.isAfter(e.endDate()))
+                .filter(e -> !at.isBefore(e.startDate()) && at.isBefore(e.endDate()))
                 .sorted(Comparator.comparing(StoredEdge::endDate))
                 .map(e -> e.toView(at))
                 .toList();
@@ -115,6 +185,7 @@ public class InMemoryDelegationGraphGateway implements DelegationGraphGateway {
 
     @Override
     public List<List<String>> findActiveAuthorityChains(Long userId, LocalDateTime at) {
+        checkHealthy();
         List<List<String>> chains = new ArrayList<>();
         for (DelegationView d : findActiveDelegationsForUser(userId, at)) {
             chains.add(List.of(
@@ -127,6 +198,7 @@ public class InMemoryDelegationGraphGateway implements DelegationGraphGateway {
 
     @Override
     public List<DelegationView> findAllDelegations(LocalDateTime referenceTime) {
+        checkHealthy();
         return edges.stream()
                 .sorted(Comparator.comparing(StoredEdge::createdAt).reversed())
                 .map(e -> e.toView(referenceTime))
@@ -135,6 +207,7 @@ public class InMemoryDelegationGraphGateway implements DelegationGraphGateway {
 
     @Override
     public List<GraphNode> findAllPersons() {
+        checkHealthy();
         return persons.values().stream()
                 .sorted(Comparator.comparing(GraphNode::userId))
                 .toList();
@@ -142,6 +215,6 @@ public class InMemoryDelegationGraphGateway implements DelegationGraphGateway {
 
     @Override
     public boolean isHealthy() {
-        return true;
+        return !simulateFailure;
     }
 }

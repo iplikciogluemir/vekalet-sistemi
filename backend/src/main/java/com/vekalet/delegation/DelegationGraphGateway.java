@@ -11,6 +11,15 @@ public interface DelegationGraphGateway {
 
     void upsertPerson(Long userId, String username, String fullName, String role);
 
+    boolean wouldCreateCycle(Long fromUserId, Long toUserId);
+
+    boolean hasActiveOverlappingDelegation(
+            Long fromUserId,
+            Long toUserId,
+            LocalDateTime startDate,
+            LocalDateTime endDate
+    );
+
     DelegationView createDelegation(
             String delegationId,
             GraphNode from,
@@ -21,7 +30,9 @@ public interface DelegationGraphGateway {
             LocalDateTime createdAt
     );
 
-    Optional<DelegationView> revokeDelegation(String delegationId, LocalDateTime revokedAt);
+    Optional<DelegationView> findDelegationById(String delegationId, LocalDateTime referenceTime);
+
+    Optional<DelegationView> revokeDelegation(String delegationId, LocalDateTime revokedAt, String revokeReason);
 
     List<DelegationView> findActiveDelegationsForUser(Long userId, LocalDateTime at);
 

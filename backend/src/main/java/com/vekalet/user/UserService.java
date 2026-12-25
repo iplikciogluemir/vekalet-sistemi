@@ -49,11 +49,10 @@ public class UserService {
         String normalizedUsername = request.username().trim().toLowerCase();
         String normalizedEmail = request.email().trim().toLowerCase();
 
-        if (userRepository.existsByUsernameIgnoreCase(normalizedUsername)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Bu kullanici adi zaten kayitli: " + normalizedUsername);
-        }
-        if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Bu e-posta adresi zaten kayitli: " + normalizedEmail);
+        if (userRepository.existsByUsernameIgnoreCase(normalizedUsername)
+                || userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Bu kullanici adi veya e-posta adresi zaten kullaniliyor.");
         }
 
         RoleEntity role = roleRepository.findByName(request.role())
@@ -69,6 +68,7 @@ public class UserService {
         ));
 
         // 3. Asama: H2'deki ayni kullanici ID'si ile Neo4j'de Person dugumu olustur.
+        // Neo4j yazimi basarisiz olursa @Transactional H2 kaydini geri alir (tutarlilik garantisi).
         try {
             graphGateway.upsertPerson(
                     saved.getId(),
@@ -89,8 +89,7 @@ public class UserService {
                 "Yeni kullanici H2 ve Neo4j Person dugumu olarak kaydedildi.",
                 Map.of(
                         "userId", saved.getId(),
-                        "role", saved.getRole().getName().name(),
-                        "email", saved.getEmail()
+                        "role", saved.getRole().getName().name()
                 )
         );
 
@@ -133,15 +132,24 @@ public class UserService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Kullanici bulunamadi."));
     }
 
-    public UserSummary getById(Long id) {
-        return userRepository.findById(id)
-                .map(UserSummary::from)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Kullanici bulunamadi: " + id));
+    public UserSummary getByIdForViewer(Long id, String viewerUsername, boolean canViewAll) {
+        UserEntity target = userRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Kullanici bulunamadi."));
+        if (!canViewAll && !target.getUsername().equalsIgnoreCase(viewerUsername)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Baska bir kullanicinin profiline erisemezsiniz.");
+        }
+        return UserSummary.from(target);
     }
 
-    public List<UserSummary> listAll() {
-        return userRepository.findAllByOrderByIdAsc().stream()
+    public List<UserSummary> listForViewer(String viewerUsername, boolean canViewAll) {
+        if (canViewAll) {
+            return userRepository.findAllByOrderByIdAsc().stream()
+                    .map(UserSummary::from)
+                    .toList();
+        }
+        return userRepository.findByUsernameIgnoreCase(viewerUsername)
                 .map(UserSummary::from)
-                .toList();
+                .map(List::of)
+                .orElseGet(List::of);
     }
 }

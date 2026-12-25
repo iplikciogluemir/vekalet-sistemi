@@ -1,26 +1,47 @@
-# Mimari, Veri Şemaları ve Mühendislik Kararları
+# Mimari, Veri Şemaları, Domain Kuralları ve Güvenlik Modeli
 
-Bu doküman, **Merkezi Vekalet Yönetimi Sistemi**nin veri modellerini, H2–Neo4j hibrit depolama tasarımını, Cypher sorgularını ve ELK gözlemlenebilirlik akışını detaylandırır.
+Bu doküman, **Merkezi Vekalet Yönetimi Sistemi**nin veri modellerini, vekalet domain kurallarını, H2–Neo4j tutarlılık stratejisini, tehdit modelini ve ELK gözlemlenebilirlik akışını detaylandırır.
 
 ---
 
-## 1. Sistem Mimarisi (Polyglot Persistence + Observability)
+## 1. Sistem Mimarisi (Ağ Ayrımı + Polyglot Persistence)
 
 ```mermaid
 flowchart LR
-    UI["Angular 20 Dashboard\n(:4200)"] -->|REST + JWT Bearer| API["Spring Boot 3.5\nJava 25 LTS + Virtual Threads\n(:8080)"]
-    API -->|JPA / JDBC| H2[("H2 In-Memory DB\nusers & roles")]
-    API -->|Bolt + Cypher| NEO[("Neo4j 5 Graph DB\n(:Person)-[:DELEGATED_TO]->(:Person)")]
-    API -.->|Async Logback JSON\nTCP :5050| LS["Logstash"]
+    UI["Angular 20 Dashboard\nNginx Unprivileged (:4200 → :8080)\n[edge network]"] -->|REST + JWT Bearer| API["Spring Boot 3.5\nJava 25 LTS + Virtual Threads\n[edge + internal]"]
+    API -->|JPA / JDBC| DB[("H2 Dev / PostgreSQL Prod\nusers & roles\n(Source of Truth: Kimlik & Rol)")]
+    API -->|Bolt + Cypher\n[internal]| NEO[("Neo4j 5 Graph DB\n(:Person)-[:DELEGATED_TO]->(:Person)\n(Source of Truth: Vekalet Bağı)")]
+    API -.->|Async Logback JSON\nTCP :5050 [internal]| LS["Logstash"]
     LS --> ES[("Elasticsearch\nvekalet-logs-*")]
-    ES --> KB["Kibana\nVekalet Takip Paneli (:5601)"]
+    ES --> KB["Kibana\nVekalet Takip Paneli"]
 ```
 
 ---
 
-## 2. Veri Şemaları (Sözleşme 3. Adım: Şema Çizimi)
+## 2. Domain Kuralları ve Karar Tablosu (Invariants)
 
-### 2.1 İlişkisel Şema — H2 Database (Kimlik & Rol)
+| Kural | Politika | Zorlama Noktası |
+|---|---|---|
+| **Vekalet Yönü** | Yalnızca `TEAM_LEAD → PO` (doğrudan, **non-transitive**). | `DelegationRuleResult` + `DelegationService` |
+| **Alt Vekalet (Onward Delegation)** | **Kapalı.** Aktif vekalete sahip bir `PO` başka bir kullanıcıya vekalet devredemez (yetki yükseltme koruması). | `DelegationRuleResult` (`GRANTOR_NOT_TEAM_LEAD`) |
+| **Döngü (Cycle) Koruması** | Kendine vekalet ve grafik döngüsü yazma anında engellenir. | `Neo4jDelegationGraphGateway.wouldCreateCycle` |
+| **Çakışma (Overlap) Koruması** | Aynı `(from, to)` çifti için tarih aralığı çakışan aktif vekalet `409 Conflict` döner. | `hasActiveOverlappingDelegation` + çift bazlı kilit |
+| **Zaman Sınırları** | **Yarı açık aralık `[startDate, endDate)`**, tüm sunucu değerlendirmeleri tek bir `Clock.systemUTC()` üzerinden yapılır. | `DelegationView.computeEffectiveStatus` + Cypher `startDate <= now AND endDate > now` |
+| **Maksimum Süre** | Varsayılan en fazla `90 gün` (`DELEGATION_MAX_DURATION_DAYS`). | `DelegationRuleResult` |
+| **Sahiplik (Ownership / IDOR)** | Bir vekaleti yalnızca onu oluşturan `TEAM_LEAD` iptal edebilir; `PO`/`USER` başka kullanıcıların vekaletini sorgulayamaz (`403`). | `DelegationService` + `UserController` + `AuditController` |
+| **Fail-Closed & Rol Senkronu** | Neo4j erişilemezse yetki kontrolü `503` ile güvenli reddedilir. Vekalet veren kişi H2'de `TEAM_LEAD` rolünü kaybederse veya silinirse Neo4j bağı geçersiz sayılır. | `DelegationService.checkAuthority` |
+
+---
+
+## 3. Veritabanı Source-of-Truth Matrisi (H2/JPA ↔ Neo4j)
+
+| Veri Alanı | Birincil Kaynak (Source of Truth) | Çapraz Veritabanı Davranışı |
+|---|---|---|
+| Kullanıcı Kimliği, Parola Hash (BCrypt), Aktif Rol | **H2 (Dev) / PostgreSQL (Prod)** | Yetki kontrolünde her zaman canlı doğrulama yapılır. |
+| `(:Person)` Düğümü (`userId` = H2 `users.id`) | **Neo4j** (H2 kaydıyla senkron) | Kayıt sırasında Neo4j yazımı başarısız olursa `@Transactional` H2 kaydını rollback eder. |
+| `[:DELEGATED_TO]` İlişkisi, Tarihler, Durum | **Neo4j** | Benzersizlik kısıtı (`person_user_id_unique`) ve indeksler `Neo4jSchemaInitializer` ile açılışta oluşturulur. |
+
+### İlişkisel Şema (H2 / PostgreSQL)
 
 ```mermaid
 erDiagram
@@ -42,81 +63,33 @@ erDiagram
     }
 ```
 
-### 2.2 Graph Şeması — Neo4j (Vekalet & Yetki Zinciri)
-
-```mermaid
-graph LR
-    TL["(:Person)\nuserId: 1\nusername: tl\nfullName: Emir Yilmaz\nrole: TEAM_LEAD"]
-    PO["(:Person)\nuserId: 3\nusername: po\nfullName: Ayse Demir\nrole: PO"]
-    U["(:Person)\nuserId: 5\nusername: user\nfullName: Mehmet Aydin\nrole: USER"]
-
-    TL -- "[:DELEGATED_TO]\ndelegationId: UUID\nstartDate: LocalDateTime\nendDate: LocalDateTime\nreason: String\nstatus: ACTIVE | REVOKED\ncreatedAt: LocalDateTime" --> PO
-```
-
-### Tutarlılık Garantisi (H2 ↔ Neo4j)
-- Kullanıcı `POST /api/auth/register` ile kayıt olduğunda önce H2 `users` tablosuna BCrypt parolasıyla yazılır ve üretilen `id` alınır.
-- Aynı `@Transactional` akışı içinde Neo4j'de `MERGE (p:Person {userId: $userId})` çalıştırılır.
-- Neo4j düğümü oluşturulamazsa istisna fırlatılır ve H2 işlemi otomatik rollback edilerek iki veritabanının senkronizasyonu korunur.
-
----
-
-## 3. Kritik Neo4j Cypher Sorguları
-
-### 3.1 Dinamik Aktif Vekalet Kontrolü (4. Aşama)
-"X kişisinin şu an tarih aralığında aktif bir vekaleti var mı?"
+### Graph Şema & Cypher (Neo4j 5)
 
 ```cypher
+// Benzersizlik ve performans indeksleri (Neo4jSchemaInitializer)
+CREATE CONSTRAINT person_user_id_unique IF NOT EXISTS FOR (p:Person) REQUIRE p.userId IS UNIQUE;
+CREATE INDEX delegation_id_idx IF NOT EXISTS FOR ()-[d:DELEGATED_TO]-() ON (d.delegationId);
+
+// Dinamik aktif yetki kontrolü: yarı açık [startDate, endDate) aralığı
 MATCH (from:Person)-[d:DELEGATED_TO]->(to:Person {userId: $userId})
 WHERE d.status = 'ACTIVE'
   AND d.startDate <= localdatetime($now)
-  AND d.endDate >= localdatetime($now)
-RETURN d.delegationId AS delegationId,
-       from.userId AS fromUserId,
-       from.username AS fromUsername,
-       to.userId AS toUserId,
-       toString(d.startDate) AS startDate,
-       toString(d.endDate) AS endDate,
-       d.reason AS reason,
-       d.status AS status
+  AND d.endDate > localdatetime($now)
+RETURN d.delegationId, from.userId, from.username, toString(d.startDate), toString(d.endDate)
 ORDER BY d.endDate ASC
-```
-
-### 3.2 Değişken Uzunluklu Yetki Zinciri Sorgusu
-Graph veritabanının gücünü kullanarak 1'den 5 halkaya kadar aktif vekalet yollarını tek sorguda çözümler:
-
-```cypher
-MATCH path = (origin:Person)-[rels:DELEGATED_TO*1..5]->(target:Person {userId: $userId})
-WHERE ALL(r IN rels WHERE r.status = 'ACTIVE'
-                      AND r.startDate <= localdatetime($now)
-                      AND r.endDate >= localdatetime($now))
-RETURN [n IN nodes(path) | n.username + ' (' + n.role + ')'] AS chain
-ORDER BY length(path) ASC
+LIMIT 50;
 ```
 
 ---
 
-## 4. Kullanılan Java 25 LTS Özellikleri
+## 4. Tehdit Modeli ve Alınan Güvenlik Önlemleri
 
-| Özellik | Kullanım Yeri | Katkısı |
-|---|---|---|
-| **Virtual Threads** (`spring.threads.virtual.enabled=true`) | `application.properties` | H2, Neo4j Bolt ve Logstash I/O işlemlerinde düşük maliyetli yüksek eşzamanlılık |
-| **Sealed Interfaces & Pattern Matching (`switch`)** | `DelegationRuleResult.java`, `DelegationService.java` | Tüm vekalet kuralı sonuçlarının derleme zamanında eksiksiz (`exhaustive`) kontrolü |
-| **Records** | `UserDtos.java`, `DelegationDtos.java`, `AuditEvent.java` | Değişmez (immutable), sıfır boilerplate veri taşıma modelleri |
-| **Unnamed Variables (`_`)** | `Neo4jDelegationGraphGateway.java`, `DelegationService.java` | Kullanılmayan lambda/catch/pattern parametrelerinde temiz sözdizimi |
-| **Text Blocks (`"""`)** | `Neo4jDelegationGraphGateway.java` | Okunabilir, çok satırlı Cypher sorguları |
-
----
-
-## 5. ELK Stack İzlenebilirlik Akışı (5. Aşama)
-
-Her kritik iş olayı `AuditService` üzerinden `LogstashMarkers.appendEntries(...)` ile yapılandırılmış JSON olarak `AsyncAppender` → `LogstashTcpSocketAppender` (TCP `:5050`) hattına gönderilir:
-
-- `USER_REGISTERED`
-- `USER_LOGIN` (`SUCCESS` / `FAILURE`)
-- `DELEGATION_GRANTED`
-- `DELEGATION_REJECTED` (rol kısıtı veya tarih hatası ihlallerinde)
-- `DELEGATION_REVOKED`
-- `AUTHORITY_CHECKED` (`AUTHORIZED` / `NO_ACTIVE_DELEGATION`)
-- `PROTECTED_ACTION_EXECUTED` (`APPROVED` / `DENIED`)
-
-Logstash (`elk/logstash/vekalet.conf`) gelen JSON satırlarını günlük indeksler halinde (`vekalet-logs-YYYY.MM.dd`) Elasticsearch'e yazar. `scripts/setup-kibana.py` ise Elasticsearch index template'ini ve hazır **"Vekalet Takip Paneli"** Kibana dashboard'unu (`elk/kibana/vekalet-takip-paneli.ndjson`) otomatik olarak içeri aktarır.
+| Tehdit | Uygulanan Önlem |
+|---|---|
+| **IDOR / Başkasının Vekaletini Okuma veya İptal Etme** | Backend seviyesinde kaynak sahipliği kontrolü (`fromUserId == actor.id`, `userId == actor.id`), ihlallerde `403` + `AUTHORIZATION_DENIED` ELK kaydı. |
+| **Yetki Yükseltme (Privilege Escalation / Onward Delegation)** | Yalnızca `TEAM_LEAD → PO` direkt kuralı; aktif vekaleti olan `PO` başka kullanıcıya vekalet devredemez; yetki kontrolünde H2'den canlı rol doğrulaması yapılır. |
+| **Çalınmış veya Çıkış Yapılmış JWT Kullanımı** | Kısa ömürlü (`60 dk` dev / `30 dk` prod), `HS256` + `iss` + `jti` doğrulamalı JWT; `POST /api/auth/logout` ile sunucu tarafında anında `jti` iptali (`TokenRevocationService`). |
+| **Kaba Kuvvet (Brute-Force) Giriş Denemeleri** | `/api/auth/login` ve `/api/auth/register` uçlarında kayan pencere hız sınırlayıcı (`AuthRateLimiter`, `429 Too Many Requests`). |
+| **Altyapı Portlarının Dışa Açılması** | `docker-compose.yml` tüm portları `127.0.0.1` ile sınırlar; `docker-compose.prod.yml` Neo4j, Elasticsearch, Logstash, Kibana ve Backend portlarını dışa kapatır (`internal: true` ağı) ve Elasticsearch güvenliğini açar. |
+| **Kayıtlarda Hassas Veri Sızıntısı** | Parolalar, JWT'ler ve gereksiz kişisel veriler (e-posta) audit loglarına yazılmaz; her istek `X-Request-Id` (`traceId`) ile izlenir. |
+| **Cypher / SQL Enjeksiyonu & Clickjacking / XSS** | Tüm sorgular parametreli (`$param`); Nginx üzerinde `CSP`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy` başlıkları aktif; konteynerler non-root kullanıcıyla çalışır. |
