@@ -51,7 +51,13 @@
             type="button"
             [class.active]="authTab() === 'register'"
             (click)="authTab.set('register')">
-            Yeni Kayıt (H2 + Neo4j)
+            Yeni Kayıt
+          </button>
+          <button
+            type="button"
+            [class.active]="authTab() === 'reset'"
+            (click)="authTab.set('reset')">
+            Şifre Sıfırla
           </button>
         </div>
 
@@ -79,7 +85,7 @@
               {{ busy() ? 'Doğrulanıyor...' : 'JWT ile Giriş Yap' }}
             </button>
           </form>
-        } @else {
+        } @else if (authTab() === 'register') {
           <form (ngSubmit)="submitRegister()" class="form-stack">
             <div class="two-col">
               <label>
@@ -110,6 +116,30 @@
             </small>
             <button type="submit" class="btn-primary" [disabled]="busy()">
               {{ busy() ? 'Oluşturuluyor...' : 'USER Olarak Kaydet (DB + Outbox)' }}
+            </button>
+          </form>
+        } @else {
+          <form (ngSubmit)="submitPasswordResetRequest()" class="form-stack">
+            <label>
+              Kayıtlı E-posta Adresi
+              <input name="resetEmail" type="email" [(ngModel)]="resetRequestEmail" required placeholder="kullanici@firma.com" />
+            </label>
+            <button type="submit" class="btn-secondary" [disabled]="busy()">
+              Sıfırlama Bağlantısı Gönder
+            </button>
+          </form>
+          <div class="divider"></div>
+          <form (ngSubmit)="submitPasswordResetConfirm()" class="form-stack">
+            <label>
+              Sıfırlama Token'ı (E-postadaki kod)
+              <input name="resetToken" [(ngModel)]="resetConfirmForm.token" required placeholder="Tek kullanımlık token" />
+            </label>
+            <label>
+              Yeni Şifre (min 8 karakter)
+              <input name="resetNewPass" type="password" [(ngModel)]="resetConfirmForm.newPassword" required minlength="8" />
+            </label>
+            <button type="submit" class="btn-primary" [disabled]="busy()">
+              Şifremi Güncelle
             </button>
           </form>
         }
@@ -516,7 +546,7 @@
           <div class="card-head">
             <div>
               <h2>İki Faktörlü Doğrulama (TOTP MFA)</h2>
-              <p>RFC 6238 TOTP ve tek kullanımlık SHA-256 kurtarma kodları.</p>
+              <p>AES-256-GCM şifreli RFC 6238 TOTP, replay koruması ve BCrypt korumalı kurtarma kodları.</p>
             </div>
             <span class="badge" [class.active]="currentUser()!.mfaEnabled">
               {{ currentUser()!.mfaEnabled ? 'MFA AKTİF' : 'MFA KAPALI' }}
@@ -526,6 +556,16 @@
             <button type="button" class="btn-primary" (click)="startMfaSetup()" [disabled]="busy()">
               MFA Kurulumunu Başlat
             </button>
+          }
+          @if (currentUser()!.mfaEnabled) {
+            <form (ngSubmit)="confirmMfaDisable()" class="form-stack">
+              <small class="hint">MFA'yı kapatmak için mevcut şifrenizi ve geçerli bir TOTP/kurtarma kodunu doğrulayın.</small>
+              <div class="two-col">
+                <input name="mfaDisPass" type="password" [(ngModel)]="mfaDisableForm.password" required placeholder="Mevcut Şifre" />
+                <input name="mfaDisCode" [(ngModel)]="mfaDisableForm.totpCode" required placeholder="6 haneli TOTP / Kurtarma Kodu" />
+              </div>
+              <button type="submit" class="btn-ghost danger" [disabled]="busy()">MFA'yı Kapat</button>
+            </form>
           }
           @if (mfaSetupData(); as setup) {
             <div class="result-box">

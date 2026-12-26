@@ -66,6 +66,22 @@ export class ApiService {
     );
   }
 
+  disableMfa(token: string, password: string, totpCode: string): Observable<UserSummary> {
+    return this.http.post<UserSummary>(
+      `${this.base}/auth/mfa/disable`,
+      { password, totpCode },
+      { headers: this.authHeaders(token) }
+    );
+  }
+
+  requestPasswordReset(email: string): Observable<{ message: string }> {
+    return this.http.post<{ message: string }>(`${this.base}/auth/password-reset/request`, { email });
+  }
+
+  confirmPasswordReset(token: string, newPassword: string): Observable<void> {
+    return this.http.post<void>(`${this.base}/auth/password-reset/confirm`, { token, newPassword });
+  }
+
   me(token: string): Observable<UserSummary> {
     return this.http.get<UserSummary>(`${this.base}/auth/me`, { headers: this.authHeaders(token) });
   }

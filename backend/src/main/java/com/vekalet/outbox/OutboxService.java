@@ -3,9 +3,11 @@ package com.vekalet.outbox;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Clock;
@@ -25,17 +27,20 @@ public class OutboxService {
     private final OutboxProcessor processor;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final TransactionTemplate txTemplate;
 
     public OutboxService(
             OutboxEventRepository repository,
             OutboxProcessor processor,
             ObjectMapper objectMapper,
-            Clock clock
+            Clock clock,
+            PlatformTransactionManager transactionManager
     ) {
         this.repository = repository;
         this.processor = processor;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.txTemplate = new TransactionTemplate(transactionManager);
     }
 
     public void enqueue(String aggregateType, String aggregateId, String eventType, Map<String, Object> payload) {
@@ -70,12 +75,13 @@ public class OutboxService {
         return repository.findByStatusOrderByCreatedAtDesc("FAILED");
     }
 
-    @Transactional
     public Map<String, Object> replayFailedEvent(String eventId) {
-        OutboxEventEntity event = repository.findById(eventId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Outbox olayi bulunamadi."));
-        event.resetForReplay(Instant.now(clock));
-        repository.save(event);
+        txTemplate.executeWithoutResult(status -> {
+            OutboxEventEntity event = repository.findById(eventId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Outbox olayi bulunamadi."));
+            event.resetForReplay(Instant.now(clock));
+            repository.save(event);
+        });
         int processed = processor.processPendingBatch(10);
         return Map.of("eventId", eventId, "replayed", true, "processedInBatch", processed);
     }

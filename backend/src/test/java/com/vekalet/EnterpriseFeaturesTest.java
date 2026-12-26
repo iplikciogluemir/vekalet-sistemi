@@ -249,14 +249,14 @@ class EnterpriseFeaturesTest {
                         .content(objectMapper.writeValueAsString(Map.of("username", "mfa_usr", "password", "StrongPass1!"))))
                 .andExpect(status().isUnauthorized());
 
-        // Gecerli TOTP kodu ile giris -> 200
+        // Ayni 30sn penceresindeki TOTP kodunun tekrari (replay) reddedilir -> 401
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
-                                "username", "mfa_usr", "password", "StrongPass1!", "totpCode", totpService.currentCode(secret)))))
-                .andExpect(status().isOk());
+                                "username", "mfa_usr", "password", "StrongPass1!", "totpCode", liveCode))))
+                .andExpect(status().isUnauthorized());
 
-        // Kurtarma kodu 1 kez calisir, 2. kez reddedilir
+        // Kurtarma kodu (12 karakter, BCrypt hash'li) 1 kez calisir, 2. kez reddedilir
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(

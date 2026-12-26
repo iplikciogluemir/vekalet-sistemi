@@ -67,7 +67,7 @@ public class DelegationController {
     }
 
     @DeleteMapping("/{delegationId}")
-    @Operation(summary = "Vekalet iptal et (yalnizca vekaleti veren TEAM_LEAD)")
+    @Operation(summary = "Vekalet iptal et (vekaleti veren TEAM_LEAD veya ADMIN)")
     public DelegationView revoke(
             @PathVariable String delegationId,
             @RequestParam(required = false) String reason,

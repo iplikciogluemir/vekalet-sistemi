@@ -40,17 +40,20 @@ public class AuditController {
 
     @GetMapping(value = "/export", produces = "text/csv")
     @PreAuthorize("hasAnyRole('ADMIN','TEAM_LEAD')")
-    @Operation(summary = "Denetim kayitlarini CSV olarak disa aktar (ADMIN/TEAM_LEAD, denetimli)")
+    @Operation(summary = "Denetim kayitlarini CSV olarak disa aktar (ADMIN/TEAM_LEAD, sayfali, max 10000 satir)")
     public ResponseEntity<String> exportCsv(
             @RequestParam(required = false) AuditEventType eventType,
             @RequestParam(required = false) String outcome,
             @RequestParam(required = false) String actor,
             Authentication authentication
     ) {
-        String csv = auditService.exportCsv(authentication.getName(), eventType, outcome, actor);
+        AuditService.CsvExportResult export = auditService.exportCsvDetailed(authentication.getName(), eventType, outcome, actor);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"vekalet-audit-export.csv\"")
+                .header("X-Export-Count", String.valueOf(export.rowCount()))
+                .header("X-Export-Limit", String.valueOf(export.maxRows()))
+                .header("X-Export-Truncated", String.valueOf(export.truncated()))
                 .contentType(MediaType.parseMediaType("text/csv; charset=UTF-8"))
-                .body(csv);
+                .body(export.csv());
     }
 }

@@ -4,29 +4,25 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.vekalet.delegation.DelegationDtos.GraphNode;
 import com.vekalet.delegation.DelegationGraphGateway;
+import com.vekalet.outbox.OutboxLeaseCoordinator.ClaimedEvent;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 
-import java.time.Clock;
-import java.time.Instant;
 import java.time.LocalDateTime;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 /**
- * Multi-worker lease-aware outbox processor that preserves per-aggregate ordering
- * (so CREATE is never overtaken by REVOKE for the same delegation), uses exponential
- * backoff retries, and exposes Prometheus backlog/DLQ gauges.
+ * Multi-worker lease-aware outbox processor:
+ *  1) Claims head-of-line events per aggregate in a short committed transaction (SKIP LOCKED),
+ *     making leases immediately visible to all other backend instances.
+ *  2) Dispatches Neo4j projection OUTSIDE any DB transaction.
+ *  3) Marks each event PROCESSED or schedules exponential backoff retry in a short transaction.
  */
 @Service
 public class OutboxProcessor {
@@ -37,22 +33,20 @@ public class OutboxProcessor {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     private final String workerId = "worker-" + UUID.randomUUID().toString().substring(0, 8);
-    private final OutboxEventRepository outboxRepository;
+    private final OutboxLeaseCoordinator leaseCoordinator;
     private final DelegationGraphGateway graphGateway;
     private final ObjectMapper objectMapper;
-    private final Clock clock;
 
     public OutboxProcessor(
             OutboxEventRepository outboxRepository,
+            OutboxLeaseCoordinator leaseCoordinator,
             DelegationGraphGateway graphGateway,
             ObjectMapper objectMapper,
-            MeterRegistry meterRegistry,
-            Clock clock
+            MeterRegistry meterRegistry
     ) {
-        this.outboxRepository = outboxRepository;
+        this.leaseCoordinator = leaseCoordinator;
         this.graphGateway = graphGateway;
         this.objectMapper = objectMapper;
-        this.clock = clock;
 
         Gauge.builder("vekalet.outbox.pending", outboxRepository, r -> r.countByStatus("PENDING"))
                 .description("Pending outbox events awaiting Neo4j projection")
@@ -67,41 +61,38 @@ public class OutboxProcessor {
         processPendingBatch(50);
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public int processPendingBatch(int batchSize) {
-        Instant now = Instant.now(clock);
-        List<OutboxEventEntity> claimable = outboxRepository.findClaimablePending(now, PageRequest.of(0, batchSize));
-
-        int processed = 0;
-        Set<String> blockedAggregates = new HashSet<>();
-
-        for (OutboxEventEntity event : claimable) {
-            String aggregateKey = event.getAggregateType() + ":" + event.getAggregateId();
-            // Strict per-aggregate ordering: if an earlier event for this aggregate failed, defer later events
-            if (blockedAggregates.contains(aggregateKey)) {
-                continue;
+        int totalProcessed = 0;
+        // Loop up to 5 waves so sequential events on the same aggregate (e.g. CREATE then REVOKE)
+        // drain promptly once the head-of-line event succeeds, while never overtaking a failed head.
+        for (int wave = 0; wave < 5; wave++) {
+            List<ClaimedEvent> claimed = leaseCoordinator.claimHeadOfLineBatch(workerId, batchSize, LEASE_SECONDS);
+            if (claimed.isEmpty()) {
+                break;
             }
-            event.claimLease(workerId, now.plusSeconds(LEASE_SECONDS));
-            outboxRepository.save(event);
-
-            try {
-                dispatchToNeo4j(event);
-                event.markProcessed(Instant.now(clock));
-                processed++;
-            } catch (Exception ex) {
-                log.warn("Outbox event projection failed (worker={}, id={}, type={}, retry={}): {}",
-                        workerId, event.getId(), event.getEventType(), event.getRetryCount() + 1, ex.getMessage());
-                event.markRetry(Instant.now(clock), ex.getMessage(), MAX_RETRIES);
-                blockedAggregates.add(aggregateKey);
+            int waveProcessed = 0;
+            for (ClaimedEvent event : claimed) {
+                try {
+                    dispatchToNeo4j(event);
+                    leaseCoordinator.markProcessed(event.id());
+                    waveProcessed++;
+                    totalProcessed++;
+                } catch (Exception ex) {
+                    log.warn("Outbox event projection failed (worker={}, id={}, type={}, retry={}): {}",
+                            workerId, event.id(), event.eventType(), event.retryCount() + 1, ex.getMessage());
+                    leaseCoordinator.markRetry(event.id(), ex.getMessage(), MAX_RETRIES);
+                }
             }
-            outboxRepository.save(event);
+            if (waveProcessed == 0) {
+                break; // No progress in this wave (all remaining events blocked/failed)
+            }
         }
-        return processed;
+        return totalProcessed;
     }
 
-    private void dispatchToNeo4j(OutboxEventEntity event) throws Exception {
-        Map<String, Object> payload = objectMapper.readValue(event.getPayloadJson(), MAP_TYPE);
-        switch (event.getEventType()) {
+    private void dispatchToNeo4j(ClaimedEvent event) throws Exception {
+        Map<String, Object> payload = objectMapper.readValue(event.payloadJson(), MAP_TYPE);
+        switch (event.eventType()) {
             case OutboxService.EVENT_USER_UPSERTED -> graphGateway.upsertPerson(
                     ((Number) payload.get("userId")).longValue(),
                     (String) payload.get("username"),
@@ -132,7 +123,7 @@ public class OutboxProcessor {
                     LocalDateTime.parse((String) payload.get("revokedAt")),
                     (String) payload.get("revokeReason")
             );
-            default -> log.warn("Unknown outbox eventType ignored: {}", event.getEventType());
+            default -> throw new IllegalArgumentException("Bilinmeyen outbox olay tipi: " + event.eventType());
         }
     }
 }

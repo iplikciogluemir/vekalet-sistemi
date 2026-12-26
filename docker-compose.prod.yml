@@ -1,12 +1,17 @@
 # ==============================================================================
-# Production Hardened Overlay (PostgreSQL 17 + Flyway + Internal Network)
+# Production Hardened Overlay (PostgreSQL 17 + Flyway + Authenticated TLS ELK)
 # Kullanim: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
-# Tum parolalar ve JWT_SECRET ortam degiskeninden / secret manager'dan gelmelidir.
+# Tum parolalar, JWT_SECRET ve MFA_ENCRYPTION_KEY ortam degiskeninden gelmelidir.
 # ==============================================================================
 services:
   redis:
     ports: !reset []
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD required}", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"${REDIS_PASSWORD}\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
 
   postgres:
     image: postgres:17-alpine
@@ -34,25 +39,113 @@ services:
     ports: !reset []
     environment:
       NEO4J_AUTH: "${NEO4J_USER:?NEO4J_USER required}/${NEO4J_PASSWORD:?NEO4J_PASSWORD required}"
+      NEO4J_PLUGINS: "[]"
+
+  # Generates internal TLS CA + Elasticsearch node certificates idempotently into es_certs volume
+  elk-certs-init:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.4
+    container_name: vekalet-elk-certs-init
+    user: "0"
+    restart: "no"
+    volumes:
+      - es_certs:/certs
+    networks:
+      - internal
+    command:
+      - /bin/bash
+      - -c
+      - |
+        set -euo pipefail
+        if [ ! -f /certs/ca/ca.crt ] || [ ! -f /certs/elasticsearch/elasticsearch.crt ]; then
+          rm -rf /certs/ca /certs/elasticsearch /certs/*.zip
+          bin/elasticsearch-certutil ca --silent --pem -out /certs/ca.zip
+          unzip -q /certs/ca.zip -d /certs
+          cat <<'EOF' > /tmp/instances.yml
+        instances:
+          - name: elasticsearch
+            dns:
+              - elasticsearch
+              - localhost
+            ip:
+              - 127.0.0.1
+        EOF
+          bin/elasticsearch-certutil cert --silent --pem --in /tmp/instances.yml \
+            --ca-cert /certs/ca/ca.crt --ca-key /certs/ca/ca.key -out /certs/certs.zip
+          unzip -q /certs/certs.zip -d /certs
+          rm -f /certs/ca.zip /certs/certs.zip /tmp/instances.yml
+          chown -R 1000:0 /certs
+          chmod 755 /certs /certs/ca /certs/elasticsearch
+          chmod 644 /certs/ca/ca.crt /certs/elasticsearch/elasticsearch.crt
+          chmod 640 /certs/ca/ca.key /certs/elasticsearch/elasticsearch.key
+        fi
+        echo "[elk-certs-init] TLS certificates ready."
 
   elasticsearch:
     ports: !reset []
     environment:
       - discovery.type=single-node
       - xpack.security.enabled=true
+      - xpack.security.http.ssl.enabled=true
+      - xpack.security.http.ssl.certificate=/usr/share/elasticsearch/config/certs/elasticsearch/elasticsearch.crt
+      - xpack.security.http.ssl.key=/usr/share/elasticsearch/config/certs/elasticsearch/elasticsearch.key
+      - xpack.security.http.ssl.certificate_authorities=/usr/share/elasticsearch/config/certs/ca/ca.crt
+      - xpack.security.transport.ssl.enabled=true
+      - xpack.security.transport.ssl.certificate=/usr/share/elasticsearch/config/certs/elasticsearch/elasticsearch.crt
+      - xpack.security.transport.ssl.key=/usr/share/elasticsearch/config/certs/elasticsearch/elasticsearch.key
+      - xpack.security.transport.ssl.certificate_authorities=/usr/share/elasticsearch/config/certs/ca/ca.crt
       - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?ELASTIC_PASSWORD required}
       - ES_JAVA_OPTS=-Xms1g -Xmx1g
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+      - es_certs:/usr/share/elasticsearch/config/certs:ro
+    depends_on:
+      elk-certs-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf --cacert /usr/share/elasticsearch/config/certs/ca/ca.crt -u elastic:${ELASTIC_PASSWORD} https://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  # Configures kibana_system password and least-privilege logstash_writer account over HTTPS
+  elk-users-init:
+    image: python:3.12-alpine
+    container_name: vekalet-elk-users-init
+    restart: "no"
+    environment:
+      ELASTICSEARCH_URL: "${ELASTICSEARCH_URL:-https://elasticsearch:9200}"
+      ELASTIC_PASSWORD: "${ELASTIC_PASSWORD:?ELASTIC_PASSWORD required}"
+      KIBANA_SYSTEM_PASSWORD: "${KIBANA_SYSTEM_PASSWORD:?KIBANA_SYSTEM_PASSWORD required}"
+      LOGSTASH_ES_USER: "${LOGSTASH_ES_USER:-logstash_writer}"
+      LOGSTASH_ES_PASSWORD: "${LOGSTASH_ES_PASSWORD:?LOGSTASH_ES_PASSWORD required}"
+      CA_CERT_PATH: "/certs/ca/ca.crt"
+    volumes:
+      - ./scripts/setup-elk-security.py:/app/scripts/setup-elk-security.py:ro
+      - es_certs:/certs:ro
+    command: ["python3", "/app/scripts/setup-elk-security.py"]
+    networks:
+      - internal
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
 
   logstash:
     ports: !reset []
     environment:
       LS_JAVA_OPTS: "-Xms256m -Xmx256m"
+      XPACK_MONITORING_ENABLED: "false"
       ELASTICSEARCH_URL: "${ELASTICSEARCH_URL:-https://elasticsearch:9200}"
-      LOGSTASH_ES_USER: "${LOGSTASH_ES_USER:?LOGSTASH_ES_USER required}"
+      LOGSTASH_ES_USER: "${LOGSTASH_ES_USER:-logstash_writer}"
       LOGSTASH_ES_PASSWORD: "${LOGSTASH_ES_PASSWORD:?LOGSTASH_ES_PASSWORD required}"
-      ES_CA_CERT_PATH: "${ES_CA_CERT_PATH:-/usr/share/logstash/config/certs/ca.crt}"
-    volumes: !reset
+      ES_CA_CERT_PATH: "${ES_CA_CERT_PATH:-/usr/share/logstash/config/certs/ca/ca.crt}"
+    volumes: !override
       - ./elk/logstash/vekalet-prod.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+      - es_certs:/usr/share/logstash/config/certs:ro
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      elk-users-init:
+        condition: service_completed_successfully
 
   kibana:
     ports: !reset []
@@ -60,6 +153,19 @@ services:
       ELASTICSEARCH_HOSTS: '["${ELASTICSEARCH_URL:-https://elasticsearch:9200}"]'
       ELASTICSEARCH_USERNAME: kibana_system
       ELASTICSEARCH_PASSWORD: "${KIBANA_SYSTEM_PASSWORD:?KIBANA_SYSTEM_PASSWORD required}"
+      ELASTICSEARCH_SSL_CERTIFICATEAUTHORITIES: '["/usr/share/kibana/config/certs/ca/ca.crt"]'
+    volumes:
+      - es_certs:/usr/share/kibana/config/certs:ro
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      elk-users-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf -u elastic:${ELASTIC_PASSWORD} http://localhost:5601/api/status || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
 
   kibana-init:
     environment:
@@ -69,13 +175,25 @@ services:
       KIBANA_URL: "${KIBANA_URL:-http://kibana:5601}"
       KIBANA_USER: "${ELASTICSEARCH_BOOTSTRAP_USER:-elastic}"
       KIBANA_PASSWORD: "${ELASTIC_PASSWORD:?ELASTIC_PASSWORD required}"
-      CA_CERT_PATH: "${ES_CA_CERT_PATH:-}"
+      CA_CERT_PATH: "/certs/ca/ca.crt"
+    volumes:
+      - ./elk:/app/elk:ro
+      - ./scripts/setup-kibana.py:/app/scripts/setup-kibana.py:ro
+      - es_certs:/certs:ro
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      elk-users-init:
+        condition: service_completed_successfully
+      kibana:
+        condition: service_healthy
 
   backend:
     ports: !reset []
     environment:
       SPRING_PROFILES_ACTIVE: prod
       JWT_SECRET: "${JWT_SECRET:?JWT_SECRET required}"
+      MFA_ENCRYPTION_KEY: "${MFA_ENCRYPTION_KEY:?MFA_ENCRYPTION_KEY required}"
       NEO4J_USER: "${NEO4J_USER:?NEO4J_USER required}"
       NEO4J_PASSWORD: "${NEO4J_PASSWORD:?NEO4J_PASSWORD required}"
       DB_URL: "${DB_URL:-jdbc:postgresql://postgres:5432/vekalet}"
@@ -89,6 +207,17 @@ services:
       REDIS_HEALTH_ENABLED: "true"
       CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:?CORS_ALLOWED_ORIGINS required}"
       TRUSTED_PROXIES: "${TRUSTED_PROXIES:?TRUSTED_PROXIES required}"
+      PUBLIC_REGISTRATION_ENABLED: "${PUBLIC_REGISTRATION_ENABLED:-false}"
+      BOOTSTRAP_ADMIN_USERNAME: "${BOOTSTRAP_ADMIN_USERNAME:-}"
+      BOOTSTRAP_ADMIN_EMAIL: "${BOOTSTRAP_ADMIN_EMAIL:-}"
+      BOOTSTRAP_ADMIN_PASSWORD: "${BOOTSTRAP_ADMIN_PASSWORD:-}"
+      MAIL_ENABLED: "${MAIL_ENABLED:-false}"
+      MAIL_FROM: "${MAIL_FROM:-noreply@vekalet.local}"
+      MAIL_PUBLIC_BASE_URL: "${MAIL_PUBLIC_BASE_URL:-https://vekalet.example.com}"
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_USERNAME: "${SMTP_USERNAME:-}"
+      SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
       DEMO_SEED_ENABLED: "false"
       H2_CONSOLE_ENABLED: "false"
       H2_WEB_ALLOW_OTHERS: "false"
@@ -117,3 +246,4 @@ networks:
 
 volumes:
   postgres_data:
+  es_certs:

@@ -61,11 +61,20 @@ public class UserEntity {
     @Column(name = "mfa_enabled", nullable = false)
     private boolean mfaEnabled = false;
 
-    @Column(name = "mfa_secret", length = 128)
+    @Column(name = "mfa_secret", length = 256)
     private String mfaSecret;
 
     @Column(name = "mfa_recovery_hashes", columnDefinition = "TEXT")
     private String mfaRecoveryHashes;
+
+    @Column(name = "mfa_pending_secret", length = 256)
+    private String mfaPendingSecret;
+
+    @Column(name = "mfa_pending_recovery_hashes", columnDefinition = "TEXT")
+    private String mfaPendingRecoveryHashes;
+
+    @Column(name = "mfa_last_totp_step")
+    private Long mfaLastTotpStep;
 
     @Version
     @Column(nullable = false)
@@ -135,6 +144,11 @@ public class UserEntity {
     }
 
     public void recordFailedLogin(LocalDateTime now, int maxFailures, long lockoutMinutes) {
+        // Once a previous lockout period has expired, reset the counter so a single typo does not immediately re-lock
+        if (this.lockedUntil != null && !this.lockedUntil.isAfter(now)) {
+            this.failedLoginAttempts = 0;
+            this.lockedUntil = null;
+        }
         this.failedLoginAttempts++;
         if (this.failedLoginAttempts >= maxFailures) {
             this.lockedUntil = now.plusMinutes(lockoutMinutes);
@@ -146,13 +160,21 @@ public class UserEntity {
         this.lockedUntil = null;
     }
 
-    public void stageMfaSecret(String secret, String recoveryHashesCsv) {
-        this.mfaSecret = secret;
-        this.mfaRecoveryHashes = recoveryHashesCsv;
-        this.mfaEnabled = false;
+    /**
+     * Stages an encrypted MFA secret and BCrypt-hashed recovery codes in pending columns
+     * without touching active MFA state (prevents disabling active MFA via /mfa/setup).
+     */
+    public void stageMfaSecret(String encryptedSecret, String recoveryHashesSerialized) {
+        this.mfaPendingSecret = encryptedSecret;
+        this.mfaPendingRecoveryHashes = recoveryHashesSerialized;
     }
 
-    public void enableMfa() {
+    public void enableMfa(long matchedTotpStep) {
+        this.mfaSecret = this.mfaPendingSecret;
+        this.mfaRecoveryHashes = this.mfaPendingRecoveryHashes;
+        this.mfaPendingSecret = null;
+        this.mfaPendingRecoveryHashes = null;
+        this.mfaLastTotpStep = matchedTotpStep;
         this.mfaEnabled = true;
     }
 
@@ -160,11 +182,18 @@ public class UserEntity {
         this.mfaEnabled = false;
         this.mfaSecret = null;
         this.mfaRecoveryHashes = null;
+        this.mfaPendingSecret = null;
+        this.mfaPendingRecoveryHashes = null;
+        this.mfaLastTotpStep = null;
         this.authzVersion++;
     }
 
-    public void updateRecoveryHashes(String recoveryHashesCsv) {
-        this.mfaRecoveryHashes = recoveryHashesCsv;
+    public void recordTotpStepUsed(long matchedTotpStep) {
+        this.mfaLastTotpStep = matchedTotpStep;
+    }
+
+    public void updateRecoveryHashes(String recoveryHashesSerialized) {
+        this.mfaRecoveryHashes = recoveryHashesSerialized;
     }
 
     public Long getId() {
@@ -233,6 +262,18 @@ public class UserEntity {
 
     public String getMfaRecoveryHashes() {
         return mfaRecoveryHashes;
+    }
+
+    public String getMfaPendingSecret() {
+        return mfaPendingSecret;
+    }
+
+    public String getMfaPendingRecoveryHashes() {
+        return mfaPendingRecoveryHashes;
+    }
+
+    public Long getMfaLastTotpStep() {
+        return mfaLastTotpStep;
     }
 
     public long getVersion() {

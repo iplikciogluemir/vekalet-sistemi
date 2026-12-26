@@ -6,6 +6,7 @@ import com.vekalet.delegation.DelegationDtos.GraphNode;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 public interface DelegationGraphGateway {
 
@@ -33,6 +34,8 @@ public interface DelegationGraphGateway {
     Optional<DelegationView> findDelegationById(String delegationId, LocalDateTime referenceTime);
 
     Optional<DelegationView> revokeDelegation(String delegationId, LocalDateTime revokedAt, String revokeReason);
+
+    int deleteDelegationsNotIn(Set<String> validDelegationIds);
 
     List<DelegationView> findActiveDelegationsForUser(Long userId, LocalDateTime at);
 

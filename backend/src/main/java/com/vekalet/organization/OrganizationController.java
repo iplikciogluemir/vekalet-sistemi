@@ -1,5 +1,6 @@
 package com.vekalet.organization;
 
+import com.vekalet.delegation.DelegationService;
 import com.vekalet.organization.OrganizationDtos.CreateOrganizationRequest;
 import com.vekalet.organization.OrganizationDtos.CreateTeamRequest;
 import com.vekalet.organization.OrganizationDtos.OrganizationSummary;
@@ -29,10 +30,16 @@ import java.util.List;
 public class OrganizationController {
 
     private final OrganizationService organizationService;
+    private final DelegationService delegationService;
     private final UserRepository userRepository;
 
-    public OrganizationController(OrganizationService organizationService, UserRepository userRepository) {
+    public OrganizationController(
+            OrganizationService organizationService,
+            DelegationService delegationService,
+            UserRepository userRepository
+    ) {
         this.organizationService = organizationService;
+        this.delegationService = delegationService;
         this.userRepository = userRepository;
     }
 
@@ -42,6 +49,24 @@ public class OrganizationController {
         UserEntity user = userRepository.findByUsernameIgnoreCase(auth.getName())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Kullanici bulunamadi."));
         return organizationService.getSummary(user.getOrganizationId());
+    }
+
+    @PostMapping("/api/organizations/current/teams")
+    @ResponseStatus(HttpStatus.CREATED)
+    @Operation(summary = "Organizasyonda yeni ekip olustur (TEAM_LEAD, aktif vekaletli PO veya ADMIN)")
+    public TeamSummary createTeamWithAuthority(
+            @Valid @RequestBody CreateTeamRequest request,
+            Authentication auth
+    ) {
+        UserEntity user = userRepository.findByUsernameIgnoreCase(auth.getName())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Kullanici bulunamadi."));
+        if (!delegationService.hasActiveTeamLeadAuthorityInOrg(auth.getName(), user.getOrganizationId())) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Ekip olusturma islemi icin TEAM_LEAD rolu, aktif bir TEAM_LEAD vekaleti veya ADMIN yetkisi gereklidir."
+            );
+        }
+        return organizationService.createTeam(auth.getName(), user.getOrganizationId(), request);
     }
 
     @GetMapping("/api/admin/organizations")

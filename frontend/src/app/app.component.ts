@@ -39,8 +39,9 @@ export class AppComponent implements OnInit {
   readonly currentUser = signal<UserSummary | null>(null);
   readonly currentOrg = signal<OrganizationSummary | null>(null);
   readonly mfaSetupData = signal<MfaSetupResponse | null>(null);
-  readonly authTab = signal<'login' | 'register'>('login');
+  readonly authTab = signal<'login' | 'register' | 'reset'>('login');
   readonly busy = signal(false);
+  private refreshingSession = false;
 
   // Toast notifications
   readonly feedback = signal<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -96,6 +97,15 @@ export class AppComponent implements OnInit {
   };
 
   mfaCodeInput = '';
+  mfaDisableForm = {
+    password: '',
+    totpCode: '',
+  };
+  resetRequestEmail = '';
+  resetConfirmForm = {
+    token: '',
+    newPassword: '',
+  };
   registerForm = {
     username: '',
     firstName: '',
@@ -128,6 +138,13 @@ export class AppComponent implements OnInit {
   };
 
   ngOnInit(): void {
+    const params = new URLSearchParams(window.location.search);
+    const resetTokenParam = params.get('resetToken');
+    if (resetTokenParam) {
+      this.resetConfirmForm.token = resetTokenParam;
+      this.authTab.set('reset');
+    }
+
     this.api.welcome().subscribe({
       next: (info) => this.welcome.set(info),
       error: () => {
@@ -142,8 +159,10 @@ export class AppComponent implements OnInit {
           this.currentUser.set(user);
           this.refreshDashboard();
         },
-        error: () => this.clearClientSession(),
+        error: () => this.tryRefreshSession(),
       });
+    } else if (this.refreshToken()) {
+      this.tryRefreshSession();
     }
   }
 
@@ -278,9 +297,9 @@ export class AppComponent implements OnInit {
     const me = this.currentUser();
     return Boolean(
       me &&
-      me.role === 'TEAM_LEAD' &&
       delegation.storedStatus === 'ACTIVE' &&
-      delegation.fromUserId === me.id
+      delegation.approvalStatus !== 'REJECTED' &&
+      (me.role === 'ADMIN' || (me.role === 'TEAM_LEAD' && delegation.fromUserId === me.id))
     );
   }
 
@@ -527,6 +546,55 @@ export class AppComponent implements OnInit {
     });
   }
 
+  confirmMfaDisable(): void {
+    const jwt = this.token();
+    if (!jwt || this.busy() || !this.mfaDisableForm.password || !this.mfaDisableForm.totpCode.trim()) return;
+    this.busy.set(true);
+    this.api.disableMfa(jwt, this.mfaDisableForm.password, this.mfaDisableForm.totpCode.trim()).subscribe({
+      next: () => {
+        this.mfaDisableForm = { password: '', totpCode: '' };
+        this.busy.set(false);
+        this.clearClientSession('MFA devre dışı bırakıldı ve güvenlik gereği oturumunuz sonlandırıldı. Tekrar giriş yapın.');
+      },
+      error: (err) => {
+        this.busy.set(false);
+        this.handleApiError(err, 'MFA kapatılamadı.');
+      },
+    });
+  }
+
+  submitPasswordResetRequest(): void {
+    if (this.busy() || !this.resetRequestEmail.trim()) return;
+    this.busy.set(true);
+    this.api.requestPasswordReset(this.resetRequestEmail.trim()).subscribe({
+      next: (res) => {
+        this.busy.set(false);
+        this.showMessage('success', res.message);
+      },
+      error: (err) => {
+        this.busy.set(false);
+        this.showMessage('error', this.extractError(err, 'Şifre sıfırlama talebi gönderilemedi.'));
+      },
+    });
+  }
+
+  submitPasswordResetConfirm(): void {
+    if (this.busy() || !this.resetConfirmForm.token.trim() || !this.resetConfirmForm.newPassword) return;
+    this.busy.set(true);
+    this.api.confirmPasswordReset(this.resetConfirmForm.token.trim(), this.resetConfirmForm.newPassword).subscribe({
+      next: () => {
+        this.resetConfirmForm = { token: '', newPassword: '' };
+        this.busy.set(false);
+        this.authTab.set('login');
+        this.showMessage('success', 'Şifreniz sıfırlandı. Yeni şifrenizle giriş yapabilirsiniz.');
+      },
+      error: (err) => {
+        this.busy.set(false);
+        this.showMessage('error', this.extractError(err, 'Şifre sıfırlama onaylanamadı.'));
+      },
+    });
+  }
+
   downloadAuditCsv(): void {
     const jwt = this.token();
     if (!jwt || this.busy()) return;
@@ -595,9 +663,35 @@ export class AppComponent implements OnInit {
     this.feedback.set(notice ? { type: 'success', message: notice } : null);
   }
 
+  private tryRefreshSession(): void {
+    const rt = this.refreshToken();
+    if (!rt || this.refreshingSession) {
+      this.clearClientSession();
+      return;
+    }
+    this.refreshingSession = true;
+    this.api.refresh(rt).subscribe({
+      next: (res) => {
+        this.refreshingSession = false;
+        this.saveSession(res.token, res.refreshToken, res.user);
+        this.showMessage('success', 'Oturumunuz refresh token rotasyonu ile otomatik yenilendi.');
+        this.refreshDashboard();
+      },
+      error: () => {
+        this.refreshingSession = false;
+        this.clearClientSession();
+        this.showMessage('error', 'Oturumunuzun süresi doldu veya iptal edildi. Lütfen tekrar giriş yapın.');
+      },
+    });
+  }
+
   private handleApiError(err: unknown, fallback: string): void {
     const status = (err as { status?: number })?.status;
     if (status === 401) {
+      if (this.refreshToken() && !this.refreshingSession) {
+        this.tryRefreshSession();
+        return;
+      }
       this.clearClientSession();
       this.showMessage('error', 'Oturumunuzun süresi doldu veya iptal edildi. Lütfen tekrar giriş yapın.');
       return;

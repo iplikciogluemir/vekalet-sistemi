@@ -78,7 +78,7 @@ public class DelegationService {
         this.defaultMaxDurationDays = defaultMaxDurationDays;
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = ResponseStatusException.class)
     public DelegationView grantDelegation(String actorUsername, CreateDelegationRequest request) {
         UserEntity grantorRef = findUserByUsername(actorUsername);
         UserEntity grantor = userRepository.findByIdForUpdate(grantorRef.getId())
@@ -216,7 +216,7 @@ public class DelegationService {
         };
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = ResponseStatusException.class)
     public DelegationView approveDelegation(String approverUsername, String delegationId) {
         UserEntity approver = findUserByUsername(approverUsername);
         LocalDateTime nowUtc = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MICROS);
@@ -224,18 +224,56 @@ public class DelegationService {
         DelegationEntity existing = delegationJpaRepository.findById(delegationId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Vekalet kaydi bulunamadi."));
 
-        validateApprovalAuthority(approver, existing);
+        validateApprovalAuthority(approver, existing, nowUtc);
 
-        if (!"PENDING_APPROVAL".equalsIgnoreCase(existing.getApprovalStatus())) {
+        if (!"ACTIVE".equalsIgnoreCase(existing.getStatus())
+                || !"PENDING_APPROVAL".equalsIgnoreCase(existing.getApprovalStatus())) {
             throw new ResponseStatusException(
-                    HttpStatus.CONFLICT, "Bu vekalet kaydi onay bekleyen durumda degil: " + existing.getApprovalStatus());
+                    HttpStatus.CONFLICT,
+                    "Bu vekalet kaydi onaylanabilir durumda degil (durum=" + existing.getStatus()
+                            + ", onay=" + existing.getApprovalStatus() + ")."
+            );
+        }
+
+        // Lock grantor row to prevent concurrent approval overlap races
+        UserEntity grantor = userRepository.findByIdForUpdate(existing.getGrantorId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Vekalet veren kullanici artik mevcut degil."));
+        UserEntity delegate = userRepository.findById(existing.getDelegateId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Vekil kullanici artik mevcut degil."));
+        OrganizationEntity org = organizationRepository.findById(existing.getOrganizationId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Organizasyon bulunamadi."));
+
+        // Re-validate all domain invariants at approval time
+        if (!org.isActive()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Organizasyon aktif degil; talep onaylanamaz.");
+        }
+        if (!grantor.isEnabled() || grantor.getRole().getName() != RoleName.TEAM_LEAD
+                || !grantor.getOrganizationId().equals(existing.getOrganizationId())) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Vekalet veren kullanicinin aktif TEAM_LEAD yetkisi veya organizasyon uyeligi degismis.");
+        }
+        if (!delegate.isEnabled() || delegate.getRole().getName() != RoleName.PO
+                || !delegate.getOrganizationId().equals(existing.getOrganizationId())) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Vekil kullanicinin aktif PO rolu veya organizasyon uyeligi degismis.");
+        }
+        if (!existing.getEndDate().isAfter(nowUtc)) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Vekalet bitis tarihi gecmis oldugu icin talep artik onaylanamaz.");
+        }
+        if (delegationJpaRepository.existsActiveApprovedOverlapExcluding(
+                grantor.getId(), delegate.getId(), existing.getId(), existing.getStartDate(), existing.getEndDate())) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Bu tarih araliginda zaten onaylanmis baska bir vekalet bulunuyor.");
+        }
+        if (delegationJpaRepository.existsOverlappingActiveEdge(
+                delegate.getId(), grantor.getId(), existing.getStartDate(), existing.getEndDate())) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Onay isleminde dongusel vekalet tespit edildi.");
         }
 
         existing.approve(approver.getId(), nowUtc);
         DelegationEntity saved = delegationJpaRepository.save(existing);
-
-        UserEntity grantor = userRepository.findById(saved.getGrantorId()).orElseThrow();
-        UserEntity delegate = userRepository.findById(saved.getDelegateId()).orElseThrow();
         enqueueDelegationCreatedOutbox(saved, grantor, delegate);
 
         auditService.record(
@@ -250,7 +288,7 @@ public class DelegationService {
         return toView(saved, grantor, delegate, approver, nowUtc);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = ResponseStatusException.class)
     public DelegationView rejectDelegation(String approverUsername, String delegationId, String rejectionReason) {
         UserEntity approver = findUserByUsername(approverUsername);
         LocalDateTime nowUtc = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MICROS);
@@ -258,11 +296,15 @@ public class DelegationService {
         DelegationEntity existing = delegationJpaRepository.findById(delegationId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Vekalet kaydi bulunamadi."));
 
-        validateApprovalAuthority(approver, existing);
+        validateApprovalAuthority(approver, existing, nowUtc);
 
-        if (!"PENDING_APPROVAL".equalsIgnoreCase(existing.getApprovalStatus())) {
+        if (!"ACTIVE".equalsIgnoreCase(existing.getStatus())
+                || !"PENDING_APPROVAL".equalsIgnoreCase(existing.getApprovalStatus())) {
             throw new ResponseStatusException(
-                    HttpStatus.CONFLICT, "Bu vekalet kaydi onay bekleyen durumda degil: " + existing.getApprovalStatus());
+                    HttpStatus.CONFLICT,
+                    "Bu vekalet kaydi reddedilebilir durumda degil (durum=" + existing.getStatus()
+                            + ", onay=" + existing.getApprovalStatus() + ")."
+            );
         }
 
         existing.reject(approver.getId(), nowUtc, rejectionReason.trim());
@@ -283,7 +325,7 @@ public class DelegationService {
         return toView(saved, grantor, delegate, approver, nowUtc);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = ResponseStatusException.class)
     public DelegationView revokeDelegation(String actorUsername, String delegationId, String revokeReason) {
         UserEntity actor = findUserByUsername(actorUsername);
         LocalDateTime nowUtc = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MICROS);
@@ -298,7 +340,11 @@ public class DelegationService {
                 : null;
         String delegateUsername = delegate != null ? delegate.getUsername() : "user#" + existing.getDelegateId();
 
-        if (actor.getRole().getName() != RoleName.TEAM_LEAD || !existing.getGrantorId().equals(actor.getId())) {
+        boolean isAdmin = actor.getRole().getName() == RoleName.ADMIN;
+        boolean isOwnerTeamLead = actor.getRole().getName() == RoleName.TEAM_LEAD
+                && existing.getGrantorId().equals(actor.getId());
+
+        if (!isAdmin && !isOwnerTeamLead) {
             auditService.record(
                     AuditEventType.AUTHORIZATION_DENIED,
                     "DENIED",
@@ -314,8 +360,14 @@ public class DelegationService {
             );
             throw new ResponseStatusException(
                     HttpStatus.FORBIDDEN,
-                    "Yalnizca vekaleti veren TEAM_LEAD kendi vekaletini iptal edebilir."
+                    "Yalnizca vekaleti veren TEAM_LEAD veya sistem yoneticisi (ADMIN) bu vekaleti iptal edebilir."
             );
+        }
+
+        if ("REJECTED".equalsIgnoreCase(existing.getStatus())
+                || "REJECTED".equalsIgnoreCase(existing.getApprovalStatus())) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Reddedilmis bir vekalet kaydi iptal edilemez.");
         }
 
         if ("REVOKED".equalsIgnoreCase(existing.getStatus())) {
@@ -323,22 +375,25 @@ public class DelegationService {
         }
 
         String cleanRevokeReason = (revokeReason == null || revokeReason.isBlank())
-                ? "Vekalet veren tarafindan iptal edildi"
+                ? (isAdmin ? "Sistem yoneticisi (ADMIN) tarafindan iptal edildi" : "Vekalet veren tarafindan iptal edildi")
                 : revokeReason.trim();
 
+        boolean wasProjectedToGraph = "APPROVED".equalsIgnoreCase(existing.getApprovalStatus());
         existing.revoke(nowUtc, cleanRevokeReason);
         DelegationEntity saved = delegationJpaRepository.save(existing);
 
-        outboxService.enqueue(
-                "DELEGATION",
-                saved.getId(),
-                OutboxService.EVENT_DELEGATION_REVOKED,
-                Map.of(
-                        "delegationId", saved.getId(),
-                        "revokedAt", ISO.format(nowUtc),
-                        "revokeReason", cleanRevokeReason
-                )
-        );
+        if (wasProjectedToGraph) {
+            outboxService.enqueue(
+                    "DELEGATION",
+                    saved.getId(),
+                    OutboxService.EVENT_DELEGATION_REVOKED,
+                    Map.of(
+                            "delegationId", saved.getId(),
+                            "revokedAt", ISO.format(nowUtc),
+                            "revokeReason", cleanRevokeReason
+                    )
+            );
+        }
         meterRegistry.counter("vekalet.delegation.revoked").increment();
 
         auditService.record(
@@ -358,7 +413,7 @@ public class DelegationService {
         return toView(saved, grantor, delegate, approver, nowUtc);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(noRollbackFor = {ResponseStatusException.class, GraphServiceUnavailableException.class})
     public AuthorityCheckResponse checkAuthority(String actorUsername, Long targetUserId, LocalDateTime referenceTime) {
         UserEntity actor = findUserByUsername(actorUsername);
         LocalDateTime checkAt = (referenceTime != null ? referenceTime : LocalDateTime.now(clock))
@@ -420,7 +475,7 @@ public class DelegationService {
                     Map.of("targetUserId", target.getId()),
                     target.getOrganizationId()
             );
-            throw new IllegalStateException("Neo4j baglantisi kurulamadi; yetki dogrulanamadi.", ex);
+            throw new GraphServiceUnavailableException("Neo4j baglantisi kurulamadi; yetki dogrulanamadi.", ex);
         }
 
         boolean orgActive = organizationRepository.findById(target.getOrganizationId())
@@ -604,7 +659,7 @@ public class DelegationService {
         return new GraphSnapshot(visibleNodes, edges, healthy);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public Map<String, Object> reconcileNeo4jProjection(String adminUsername) {
         int outboxDrained = outboxProcessor.processPendingBatch(100);
         List<UserEntity> users = userRepository.findAllByOrderByIdAsc();
@@ -621,6 +676,7 @@ public class DelegationService {
         }
 
         List<DelegationEntity> delegations = delegationJpaRepository.findAllByOrderByCreatedAtDesc();
+        Set<String> validProjectedIds = new java.util.HashSet<>();
         int syncedApproved = 0;
         for (DelegationEntity d : delegations) {
             if (!"APPROVED".equalsIgnoreCase(d.getApprovalStatus())) {
@@ -631,6 +687,7 @@ public class DelegationService {
             if (grantor == null || delegate == null) {
                 continue;
             }
+            validProjectedIds.add(d.getId());
             graphGateway.createDelegation(
                     d.getId(),
                     toGraphNode(grantor),
@@ -650,10 +707,14 @@ public class DelegationService {
             syncedApproved++;
         }
 
+        // Prune any orphaned, unapproved, or rejected edges that should not exist in Neo4j
+        int prunedDelegations = graphGateway.deleteDelegationsNotIn(validProjectedIds);
+
         Map<String, Object> report = Map.of(
                 "outboxDrained", outboxDrained,
                 "syncedUsers", users.size(),
                 "syncedDelegations", syncedApproved,
+                "prunedDelegations", prunedDelegations,
                 "pendingOutbox", outboxService.pendingCount(),
                 "failedOutbox", outboxService.failedCount()
         );
@@ -662,28 +723,53 @@ public class DelegationService {
                 "SUCCESS",
                 adminUsername,
                 "neo4j",
-                "Neo4j projection authoritative iliskisel DB ile uzlastirildi.",
+                "Neo4j projection authoritative iliskisel DB ile uzlastirildi (silinen fazlalik: " + prunedDelegations + ").",
                 report,
                 null
         );
         return report;
     }
 
-    private void validateApprovalAuthority(UserEntity approver, DelegationEntity existing) {
+    /**
+     * Reusable authorization gate for real domain actions (e.g. creating org teams, approving colleague delegations):
+     * returns true if actor is ADMIN, direct TEAM_LEAD, or a PO with an active, verified TEAM_LEAD delegation in the org.
+     */
+    @Transactional(noRollbackFor = {ResponseStatusException.class, GraphServiceUnavailableException.class})
+    public boolean hasActiveTeamLeadAuthorityInOrg(String actorUsername, Long organizationId) {
+        UserEntity actor = findUserByUsername(actorUsername);
+        if (actor.getRole().getName() == RoleName.ADMIN) {
+            return true;
+        }
+        if (!actor.getOrganizationId().equals(organizationId)) {
+            return false;
+        }
+        AuthorityCheckResponse authority = checkAuthority(actorUsername, null, LocalDateTime.now(clock));
+        return authority.hasTeamLeadAuthority();
+    }
+
+    private void validateApprovalAuthority(UserEntity approver, DelegationEntity existing, LocalDateTime nowUtc) {
         boolean isAdmin = approver.getRole().getName() == RoleName.ADMIN;
         boolean isSameOrgLead = approver.getRole().getName() == RoleName.TEAM_LEAD
                 && approver.getOrganizationId().equals(existing.getOrganizationId());
-        if (!isAdmin && !isSameOrgLead) {
+        boolean isDelegatedDeputyPo = false;
+        if (!isAdmin && !isSameOrgLead
+                && approver.getRole().getName() == RoleName.PO
+                && approver.getOrganizationId().equals(existing.getOrganizationId())) {
+            // Real delegated workflow: a PO holding an active verified TEAM_LEAD delegation can act as Deputy TL
+            AuthorityCheckResponse authCheck = checkAuthority(approver.getUsername(), null, nowUtc);
+            isDelegatedDeputyPo = authCheck.hasActiveDelegation();
+        }
+        if (!isAdmin && !isSameOrgLead && !isDelegatedDeputyPo) {
             throw new ResponseStatusException(
                     HttpStatus.FORBIDDEN,
-                    "Vekalet onay/ret yetkisi yalnizca ayni organizasyondaki TEAM_LEAD veya ADMIN rolune aittir."
+                    "Vekalet onay/ret yetkisi yalnizca ayni organizasyondaki TEAM_LEAD, aktif vekaletli PO veya ADMIN rolune aittir."
             );
         }
-        // Separation of Duties: requester cannot approve or reject their own delegation request
-        if (existing.getGrantorId().equals(approver.getId())) {
+        // Separation of Duties: neither the requester nor the beneficiary may approve/reject the delegation
+        if (existing.getGrantorId().equals(approver.getId()) || existing.getDelegateId().equals(approver.getId())) {
             throw new ResponseStatusException(
                     HttpStatus.FORBIDDEN,
-                    "Talep eden kisi kendi vekalet talebini onaylayamaz (Separation of Duties)."
+                    "Vekalet talebinin taraflari kendi taleplerini onaylayamaz veya reddedemez (Separation of Duties)."
             );
         }
     }

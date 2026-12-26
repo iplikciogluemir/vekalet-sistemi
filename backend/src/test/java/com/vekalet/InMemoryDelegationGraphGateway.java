@@ -174,6 +174,15 @@ public class InMemoryDelegationGraphGateway implements DelegationGraphGateway {
     }
 
     @Override
+    public int deleteDelegationsNotIn(Set<String> validDelegationIds) {
+        checkHealthy();
+        Set<String> keep = validDelegationIds == null ? Set.of() : validDelegationIds;
+        int before = edges.size();
+        edges.removeIf(e -> !keep.contains(e.delegationId()));
+        return before - edges.size();
+    }
+
+    @Override
     public List<DelegationView> findActiveDelegationsForUser(Long userId, LocalDateTime at) {
         checkHealthy();
         // Half-open [startDate, endDate): startDate <= at < endDate

@@ -5,12 +5,15 @@ import com.vekalet.delegation.DelegationDtos.GraphNode;
 import org.springframework.context.annotation.Profile;
 import org.springframework.data.neo4j.core.Neo4jClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 @Repository
 @Profile("!test")
@@ -25,6 +28,7 @@ public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
     }
 
     @Override
+    @Transactional(transactionManager = "neo4jTransactionManager", propagation = Propagation.REQUIRES_NEW)
     public void upsertPerson(Long userId, String username, String fullName, String role) {
         String cypher = """
                 MERGE (p:Person {userId: $userId})
@@ -98,6 +102,7 @@ public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
     }
 
     @Override
+    @Transactional(transactionManager = "neo4jTransactionManager", propagation = Propagation.REQUIRES_NEW)
     public DelegationView createDelegation(
             String delegationId,
             GraphNode from,
@@ -189,6 +194,7 @@ public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
     }
 
     @Override
+    @Transactional(transactionManager = "neo4jTransactionManager", propagation = Propagation.REQUIRES_NEW)
     public Optional<DelegationView> revokeDelegation(String delegationId, LocalDateTime revokedAt, String revokeReason) {
         String cypher = """
                 MATCH (from:Person)-[d:DELEGATED_TO {delegationId: $delegationId}]->(to:Person)
@@ -221,6 +227,24 @@ public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
                 .fetchAs(DelegationView.class)
                 .mappedBy((_, record) -> mapDelegation(record, revokedAt))
                 .one();
+    }
+
+    @Override
+    @Transactional(transactionManager = "neo4jTransactionManager", propagation = Propagation.REQUIRES_NEW)
+    public int deleteDelegationsNotIn(Set<String> validDelegationIds) {
+        String cypher = """
+                MATCH ()-[d:DELEGATED_TO]->()
+                WHERE NOT d.delegationId IN $validIds
+                WITH d
+                DELETE d
+                RETURN count(d) AS deletedCount
+                """;
+        return neo4jClient.query(cypher)
+                .bind(validDelegationIds == null ? List.of() : List.copyOf(validDelegationIds)).to("validIds")
+                .fetchAs(Long.class)
+                .one()
+                .map(Long::intValue)
+                .orElse(0);
     }
 
     @Override

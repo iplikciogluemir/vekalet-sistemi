@@ -4,6 +4,7 @@ import com.vekalet.audit.AuditEventType;
 import com.vekalet.audit.AuditService;
 import com.vekalet.config.AuthRateLimiter;
 import com.vekalet.config.ClientIpResolver;
+import com.vekalet.config.EmailNotificationService;
 import com.vekalet.config.TokenRevocationService;
 import com.vekalet.user.UserDtos.AuthResponse;
 import com.vekalet.user.UserDtos.ChangePasswordRequest;
@@ -20,6 +21,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -29,6 +31,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Map;
 
@@ -42,25 +45,37 @@ public class AuthController {
     private final ClientIpResolver clientIpResolver;
     private final TokenRevocationService tokenRevocationService;
     private final AuditService auditService;
+    private final EmailNotificationService emailNotificationService;
+    private final boolean publicRegistrationEnabled;
 
     public AuthController(
             UserService userService,
             AuthRateLimiter rateLimiter,
             ClientIpResolver clientIpResolver,
             TokenRevocationService tokenRevocationService,
-            AuditService auditService
+            AuditService auditService,
+            EmailNotificationService emailNotificationService,
+            @Value("${app.auth.public-registration-enabled:true}") boolean publicRegistrationEnabled
     ) {
         this.userService = userService;
         this.rateLimiter = rateLimiter;
         this.clientIpResolver = clientIpResolver;
         this.tokenRevocationService = tokenRevocationService;
         this.auditService = auditService;
+        this.emailNotificationService = emailNotificationService;
+        this.publicRegistrationEnabled = publicRegistrationEnabled;
     }
 
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Public kullanici kaydi (sabit USER rolu)")
     public AuthResponse register(@Valid @RequestBody RegisterRequest request, HttpServletRequest httpRequest) {
+        if (!publicRegistrationEnabled) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Herkese acik kayit bu ortamda kapali. Hesap olusturmak icin sistem yoneticinizle iletisime gecin."
+            );
+        }
         rateLimiter.checkAllowed("register", clientIpResolver.resolve(httpRequest), 10, 60);
         return userService.register(request);
     }
@@ -114,14 +129,20 @@ public class AuthController {
 
     @PostMapping("/password-reset/request")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    @Operation(summary = "Sifre sifirlama talebi (hesap numaralandirmasina karsi genel yanit)")
+    @Operation(summary = "Sifre sifirlama talebi (SMTP aciksa gercek e-posta gonderir, kapaliysa 503 doner)")
     public Map<String, String> requestPasswordReset(
             @Valid @RequestBody PasswordResetRequest request,
             HttpServletRequest httpRequest
     ) {
+        if (!emailNotificationService.isEnabled()) {
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "E-posta gonderim servisi (SMTP) yapilandirilmadigi icin self-service sifre sifirlama kapali. Sistem yoneticinizle iletisime gecin."
+            );
+        }
         rateLimiter.checkAllowed("password-reset", clientIpResolver.resolve(httpRequest), 5, 60);
-        userService.createPasswordResetTokenForEmail(request.email());
-        return Map.of("message", "Eger bu e-posta adresi kayitliysa sifre sifirlama talimatlari iletilmistir.");
+        userService.requestAndEmailPasswordReset(request.email());
+        return Map.of("message", "Eger bu e-posta adresi kayitliysa sifre sifirlama talimatlari e-posta ile iletilmistir.");
     }
 
     @PostMapping("/password-reset/confirm")

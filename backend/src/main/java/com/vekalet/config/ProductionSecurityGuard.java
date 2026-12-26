@@ -20,17 +20,20 @@ import java.util.Locale;
 public class ProductionSecurityGuard implements ApplicationRunner {
 
     private final String jwtSecret;
+    private final String mfaEncryptionKey;
     private final boolean h2ConsoleEnabled;
     private final boolean demoSeedEnabled;
     private final String datasourceUrl;
 
     public ProductionSecurityGuard(
             @Value("${app.jwt.secret}") String jwtSecret,
+            @Value("${app.mfa.encryption-key:${app.jwt.secret}}") String mfaEncryptionKey,
             @Value("${spring.h2.console.enabled:false}") boolean h2ConsoleEnabled,
             @Value("${app.demo.seed-enabled:false}") boolean demoSeedEnabled,
             @Value("${spring.datasource.url}") String datasourceUrl
     ) {
         this.jwtSecret = jwtSecret;
+        this.mfaEncryptionKey = mfaEncryptionKey;
         this.h2ConsoleEnabled = h2ConsoleEnabled;
         this.demoSeedEnabled = demoSeedEnabled;
         this.datasourceUrl = datasourceUrl;
@@ -47,12 +50,17 @@ public class ProductionSecurityGuard implements ApplicationRunner {
         if (datasourceUrl != null && datasourceUrl.toLowerCase(Locale.ROOT).startsWith("jdbc:h2:")) {
             throw new IllegalStateException("Production profilinde H2 In-Memory veritabani kullanilamaz; PostgreSQL yapilandirin.");
         }
-        String lower = jwtSecret == null ? "" : jwtSecret.toLowerCase(Locale.ROOT);
-        if (jwtSecret == null || jwtSecret.length() < 32
+        validateSecret(jwtSecret, "JWT_SECRET");
+        validateSecret(mfaEncryptionKey, "MFA_ENCRYPTION_KEY");
+    }
+
+    private void validateSecret(String secret, String name) {
+        String lower = secret == null ? "" : secret.toLowerCase(Locale.ROOT);
+        if (secret == null || secret.length() < 32
                 || lower.contains("change_me")
                 || lower.contains("local-dev")
                 || lower.contains("demo")) {
-            throw new IllegalStateException("Production profilinde guclu ve rastgele bir JWT_SECRET zorunludur.");
+            throw new IllegalStateException("Production profilinde guclu ve rastgele bir " + name + " zorunludur.");
         }
     }
 }

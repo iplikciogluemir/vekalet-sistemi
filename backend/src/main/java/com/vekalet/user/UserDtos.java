@@ -3,6 +3,7 @@ package com.vekalet.user;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.time.LocalDateTime;
@@ -20,6 +21,7 @@ public final class UserDtos {
     public record RegisterRequest(
             @NotBlank(message = "Kullanici adi bos olamaz")
             @Size(min = 2, max = 64, message = "Kullanici adi 2-64 karakter olmalidir")
+            @Pattern(regexp = "^[a-zA-Z0-9._-]+$", message = "Kullanici adi yalnizca harf, rakam, nokta, tire ve alt cizgi icerebilir")
             String username,
 
             @NotBlank(message = "Ad bos olamaz")
@@ -32,6 +34,7 @@ public final class UserDtos {
 
             @NotBlank(message = "E-posta bos olamaz")
             @Email(message = "Gecerli bir e-posta adresi giriniz")
+            @Size(max = 128)
             String email,
 
             @NotBlank(message = "Sifre bos olamaz")
@@ -42,16 +45,35 @@ public final class UserDtos {
 
     public record LoginRequest(
             @NotBlank(message = "Kullanici adi bos olamaz")
+            @Size(max = 64, message = "Kullanici adi en fazla 64 karakter olabilir")
             String username,
 
             @NotBlank(message = "Sifre bos olamaz")
+            @Size(max = 72, message = "Sifre en fazla 72 karakter olabilir")
             String password,
 
+            @Size(max = 32, message = "Dogrulama kodu en fazla 32 karakter olabilir")
             String totpCode
     ) {
         public LoginRequest(String username, String password) {
             this(username, password, null);
         }
+    }
+
+    public record AdminProvisionUserRequest(
+            @NotBlank(message = "Kullanici adi bos olamaz")
+            @Size(min = 2, max = 64)
+            @Pattern(regexp = "^[a-zA-Z0-9._-]+$", message = "Kullanici adi yalnizca harf, rakam, nokta, tire ve alt cizgi icerebilir")
+            String username,
+
+            @NotBlank @Size(max = 64) String firstName,
+            @NotBlank @Size(max = 64) String lastName,
+            @NotBlank @Email @Size(max = 128) String email,
+            @NotBlank @Size(min = 8, max = 72) String password,
+            @NotNull RoleName role,
+            Long organizationId,
+            Long teamId
+    ) {
     }
 
     public record RefreshRequest(

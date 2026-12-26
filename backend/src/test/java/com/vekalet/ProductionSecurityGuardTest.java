@@ -13,21 +13,24 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ProductionSecurityGuardTest {
 
     @Test
-    @DisplayName("ProductionSecurityGuard guvensiz ayarlarda startup'i reddeder")
+    @DisplayName("ProductionSecurityGuard guvensiz ayarlarda ve zayif MFA anahtarinda startup'i reddeder")
     void rejectsUnsafeProductionSettings() {
         var args = new DefaultApplicationArguments();
         String validSecret = UUID.randomUUID() + "-" + UUID.randomUUID();
+        String validMfaKey = UUID.randomUUID() + "-" + UUID.randomUUID();
 
-        assertThatThrownBy(() -> new ProductionSecurityGuard(validSecret, true, false, "jdbc:postgresql://db:5432/v").run(args))
+        assertThatThrownBy(() -> new ProductionSecurityGuard(validSecret, validMfaKey, true, false, "jdbc:postgresql://db:5432/v").run(args))
                 .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> new ProductionSecurityGuard(validSecret, false, true, "jdbc:postgresql://db:5432/v").run(args))
+        assertThatThrownBy(() -> new ProductionSecurityGuard(validSecret, validMfaKey, false, true, "jdbc:postgresql://db:5432/v").run(args))
                 .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> new ProductionSecurityGuard(validSecret, false, false, "jdbc:h2:mem:test").run(args))
+        assertThatThrownBy(() -> new ProductionSecurityGuard(validSecret, validMfaKey, false, false, "jdbc:h2:mem:test").run(args))
                 .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> new ProductionSecurityGuard("CHANGE_ME_1234567890123456789012345", false, false, "jdbc:postgresql://db:5432/v").run(args))
+        assertThatThrownBy(() -> new ProductionSecurityGuard("CHANGE_ME_1234567890123456789012345", validMfaKey, false, false, "jdbc:postgresql://db:5432/v").run(args))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> new ProductionSecurityGuard(validSecret, "local-dev-weak-key-123456789012345678", false, false, "jdbc:postgresql://db:5432/v").run(args))
                 .isInstanceOf(IllegalStateException.class);
 
-        assertThatCode(() -> new ProductionSecurityGuard(validSecret, false, false, "jdbc:postgresql://db:5432/v").run(args))
+        assertThatCode(() -> new ProductionSecurityGuard(validSecret, validMfaKey, false, false, "jdbc:postgresql://db:5432/v").run(args))
                 .doesNotThrowAnyException();
     }
 }

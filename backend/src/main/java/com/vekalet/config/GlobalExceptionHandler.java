@@ -1,17 +1,24 @@
 package com.vekalet.config;
 
+import com.vekalet.delegation.GraphServiceUnavailableException;
+import jakarta.persistence.OptimisticLockException;
+import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -46,6 +53,28 @@ public class GlobalExceptionHandler {
         return enrich(detail);
     }
 
+    @ExceptionHandler({
+            MethodArgumentTypeMismatchException.class,
+            MissingServletRequestParameterException.class,
+            ConstraintViolationException.class
+    })
+    public ProblemDetail handleBadRequestParam(Exception ex) {
+        String msg = switch (ex) {
+            case MethodArgumentTypeMismatchException mm ->
+                    "Gecersiz parametre formati: '" + mm.getName() + "'";
+            case MissingServletRequestParameterException mp ->
+                    "Eksik zorunlu parametre: '" + mp.getParameterName() + "'";
+            case ConstraintViolationException cv ->
+                    cv.getConstraintViolations().stream()
+                            .map(v -> v.getPropertyPath() + ": " + v.getMessage())
+                            .collect(Collectors.joining("; "));
+            default -> "Gecersiz istek parametresi.";
+        };
+        ProblemDetail detail = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, msg);
+        detail.setTitle("Gecersiz Parametre");
+        return enrich(detail);
+    }
+
     @ExceptionHandler(BadCredentialsException.class)
     public ProblemDetail handleBadCredentials(BadCredentialsException ex) {
         ProblemDetail detail = ProblemDetail.forStatusAndDetail(HttpStatus.UNAUTHORIZED, ex.getMessage());
@@ -61,14 +90,38 @@ public class GlobalExceptionHandler {
         return enrich(detail);
     }
 
-    @ExceptionHandler(IllegalStateException.class)
-    public ProblemDetail handleIllegalState(IllegalStateException ex) {
-        log.warn("State/connectivity failure [traceId={}]: {}", MDC.get(CorrelationIdFilter.MDC_KEY), ex.getMessage());
+    @ExceptionHandler({
+            ObjectOptimisticLockingFailureException.class,
+            OptimisticLockException.class,
+            PessimisticLockingFailureException.class
+    })
+    public ProblemDetail handleConcurrencyConflict(Exception ex) {
+        log.warn("Concurrency conflict [traceId={}]: {}", MDC.get(CorrelationIdFilter.MDC_KEY), ex.getMessage());
+        ProblemDetail detail = ProblemDetail.forStatusAndDetail(
+                HttpStatus.CONFLICT,
+                "Eszamanli guncelleme cakismasi olustu. Lutfen guncel durumu kontrol edip tekrar deneyin."
+        );
+        detail.setTitle("Eszamanlilik Cakismasi");
+        return enrich(detail);
+    }
+
+    @ExceptionHandler(GraphServiceUnavailableException.class)
+    public ProblemDetail handleGraphUnavailable(GraphServiceUnavailableException ex) {
+        log.warn("Graph gateway unavailable [traceId={}]: {}", MDC.get(CorrelationIdFilter.MDC_KEY), ex.getMessage());
         ProblemDetail detail = ProblemDetail.forStatusAndDetail(
                 HttpStatus.SERVICE_UNAVAILABLE,
-                "Bagimli veri servisi gecici olarak kullanilamiyor. Yetki kontrolu guvenli olarak reddedildi."
+                "Neo4j graf servisi gecici olarak kullanilamiyor. Yetki kontrolu guvenli (fail-closed) olarak reddedildi."
         );
         detail.setTitle("Servis Kullanilamiyor");
+        return enrich(detail);
+    }
+
+    @ExceptionHandler(EmailNotificationService.MailDeliveryUnavailableException.class)
+    public ProblemDetail handleMailUnavailable(EmailNotificationService.MailDeliveryUnavailableException ex) {
+        log.warn("Mail service unavailable [traceId={}]: {}", MDC.get(CorrelationIdFilter.MDC_KEY), ex.getMessage());
+        ProblemDetail detail = ProblemDetail.forStatusAndDetail(
+                HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+        detail.setTitle("E-posta Servisi Kullanilamiyor");
         return enrich(detail);
     }
 
