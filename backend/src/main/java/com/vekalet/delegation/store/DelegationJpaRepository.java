@@ -62,9 +62,10 @@ public interface DelegationJpaRepository extends JpaRepository<DelegationEntity,
     @Query("""
             SELECT d FROM DelegationEntity d
             WHERE d.status = 'ACTIVE'
+              AND d.endDate > :now
               AND (d.grantorId = :userId OR d.delegateId = :userId)
             """)
-    List<DelegationEntity> findActiveInvolvingUser(@Param("userId") Long userId);
+    List<DelegationEntity> findActiveInvolvingUser(@Param("userId") Long userId, @Param("now") LocalDateTime now);
 
     List<DelegationEntity> findAllByOrderByCreatedAtDesc();
 

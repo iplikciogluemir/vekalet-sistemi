@@ -86,6 +86,7 @@ class FinalHardeningVerificationTest {
     @Autowired private DelegationJpaRepository delegationJpaRepository;
     @Autowired private OutboxEventRepository outboxEventRepository;
     @Autowired private OutboxProcessor outboxProcessor;
+    @Autowired private OutboxService outboxService;
     @Autowired private AuditEventRepository auditEventRepository;
     @Autowired private AuditService auditService;
     @Autowired private RefreshTokenRepository refreshTokenRepository;
@@ -167,6 +168,12 @@ class FinalHardeningVerificationTest {
                 userRepository, roleRepository, userService,
                 "bootadmin", "boot@org.test", "Short1!", "Sys", "Admin");
         assertThatThrownBy(() -> weakInit.run(args)).isInstanceOf(IllegalStateException.class);
+
+        // Item B: Placeholder CHANGE_ME password rejected even if >= 12 chars
+        var placeholderInit = new BootstrapAdminInitializer(
+                userRepository, roleRepository, userService,
+                "bootadmin", "boot@org.test", "CHANGE_ME_STRONG_ADMIN_PASSWORD_12PLUS", "Sys", "Admin");
+        assertThatThrownBy(() -> placeholderInit.run(args)).isInstanceOf(IllegalStateException.class);
 
         // Valid password creates ADMIN
         var validInit = new BootstrapAdminInitializer(
@@ -517,12 +524,26 @@ class FinalHardeningVerificationTest {
         String delId = objectMapper.readTree(granted.getResponse().getContentAsString()).get("delegationId").asText();
 
         // P3 #24: With active verified delegation, PO CAN create a real team in the organization (201)!
+        outboxService.awaitIdle(java.time.Duration.ofSeconds(3));
         mockMvc.perform(post("/api/organizations/current/teams")
                         .header("Authorization", "Bearer " + poToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("code", "PAY", "name", "Payments"))))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.code").value("PAY"));
+
+        // Item H: Seed a historical EXPIRED delegation for tl and verify role change does NOT overwrite it to REVOKED
+        DelegationEntity expiredHistory = delegationJpaRepository.save(new DelegationEntity(
+                UUID.randomUUID().toString(),
+                tl.getOrganizationId(),
+                tl.getId(),
+                po.getId(),
+                now.minusDays(5),
+                now.minusDays(2),
+                "Historical expired delegation",
+                "APPROVED",
+                now.minusDays(5)
+        ));
 
         // P2 #17: Role change of grantor away from TEAM_LEAD automatically revokes active delegation
         mockMvc.perform(patch("/api/admin/users/" + tl.getId() + "/role")
@@ -539,6 +560,8 @@ class FinalHardeningVerificationTest {
                 .andExpect(status().isOk());
 
         assertThat(delegationJpaRepository.findById(delId).orElseThrow().getStatus()).isEqualTo("REVOKED");
+        // Historical expired delegation MUST remain ACTIVE (effective EXPIRED), never overwritten as REVOKED!
+        assertThat(delegationJpaRepository.findById(expiredHistory.getId()).orElseThrow().getStatus()).isEqualTo("ACTIVE");
 
         // P2 #17: Create another delegation and verify ADMIN can revoke it directly
         MvcResult granted2 = mockMvc.perform(post("/api/delegations")
@@ -590,5 +613,96 @@ class FinalHardeningVerificationTest {
         tokenCleanupJob.purgeExpiredTokens();
         assertThat(refreshTokenRepository.findByTokenHash(totpService.hashSecretToken("old-rt"))).isEmpty();
         assertThat(passwordResetTokenRepository.findByTokenHash(totpService.hashSecretToken("old-pr"))).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Madde C & D: Yanlis parola 400 doner (401 degil); TL A'nin vekili PO1, TL A'nin baska talebini onaylayamaz (SoD)")
+    void wrongPasswordReturns400AndDeputyPoCannotApproveOwnGrantorsRequest() throws Exception {
+        // Item C: Wrong password in change-password and mfa/disable MUST return 400 (not 401!)
+        UserEntity usr = userService.createAccountWithRole("c_usr", "C", "User", "c@org.test", "StrongPass1!", RoleName.USER);
+        String usrToken = jwtService.generateToken(usr);
+
+        mockMvc.perform(post("/api/auth/change-password")
+                        .header("Authorization", "Bearer " + usrToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "currentPassword", "WrongCurrent9!",
+                                "newPassword", "NewStrongPass2!"
+                        ))))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/auth/mfa/disable")
+                        .header("Authorization", "Bearer " + usrToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "password", "WrongCurrent9!",
+                                "totpCode", "123456"
+                        ))))
+                .andExpect(status().isBadRequest());
+
+        // Item D: Deputy PO two-person SoD rule
+        UserEntity tlA = userService.createAccountWithRole("sod_tla", "TL", "A", "tla@sod.test", "StrongPass1!", RoleName.TEAM_LEAD);
+        UserEntity tlB = userService.createAccountWithRole("sod_tlb", "TL", "B", "tlb@sod.test", "StrongPass1!", RoleName.TEAM_LEAD);
+        UserEntity po1 = userService.createAccountWithRole("sod_po1", "PO", "One", "po1@sod.test", "StrongPass1!", RoleName.PO);
+        UserEntity po2 = userService.createAccountWithRole("sod_po2", "PO", "Two", "po2@sod.test", "StrongPass1!", RoleName.PO);
+
+        String tlAToken = jwtService.generateToken(tlA);
+        String tlBToken = jwtService.generateToken(tlB);
+        String po1Token = jwtService.generateToken(po1);
+        LocalDateTime now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS);
+
+        // 1) TL A grants active delegation to PO1 (while approval_required=false)
+        mockMvc.perform(post("/api/delegations")
+                        .header("Authorization", "Bearer " + tlAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "toUserId", po1.getId(),
+                                "startDate", DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(now.minusMinutes(5)),
+                                "endDate", DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(now.plusHours(4)),
+                                "reason", "TL A -> PO1 active"
+                        ))))
+                .andExpect(status().isCreated());
+        outboxService.awaitIdle(java.time.Duration.ofSeconds(3));
+
+        // 2) Turn on approval_required=true and have TL A request a delegation for PO2
+        var defOrg = organizationService.getOrCreateDefaultOrganization();
+        organizationService.updateSettings("system", defOrg.getId(), new UpdateOrganizationSettingsRequest(true, true, 90));
+
+        MvcResult pendingRes = mockMvc.perform(post("/api/delegations")
+                        .header("Authorization", "Bearer " + tlAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "toUserId", po2.getId(),
+                                "startDate", DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(now.plusMinutes(10)),
+                                "endDate", DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(now.plusHours(3)),
+                                "reason", "TL A -> PO2 pending"
+                        ))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String pendingId = objectMapper.readTree(pendingRes.getResponse().getContentAsString()).get("delegationId").asText();
+
+        // 3) PO1's ONLY delegation comes from TL A -> PO1 MUST be blocked (403) from approving TL A's request!
+        mockMvc.perform(post("/api/delegations/" + pendingId + "/approve")
+                        .header("Authorization", "Bearer " + po1Token))
+                .andExpect(status().isForbidden());
+
+        // 4) Now TL B ALSO grants an approved delegation to PO1 -> PO1 has an independent grantor (TL B != TL A) -> CAN approve!
+        organizationService.updateSettings("system", defOrg.getId(), new UpdateOrganizationSettingsRequest(true, false, 90));
+        mockMvc.perform(post("/api/delegations")
+                        .header("Authorization", "Bearer " + tlBToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "toUserId", po1.getId(),
+                                "startDate", DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(now.minusMinutes(5)),
+                                "endDate", DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(now.plusHours(4)),
+                                "reason", "TL B -> PO1 independent"
+                        ))))
+                .andExpect(status().isCreated());
+        outboxService.awaitIdle(java.time.Duration.ofSeconds(3));
+
+        mockMvc.perform(post("/api/delegations/" + pendingId + "/approve")
+                        .header("Authorization", "Bearer " + po1Token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.approvalStatus").value("APPROVED"));
     }
 }

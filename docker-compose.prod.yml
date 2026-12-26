@@ -41,14 +41,18 @@ services:
       NEO4J_AUTH: "${NEO4J_USER:?NEO4J_USER required}/${NEO4J_PASSWORD:?NEO4J_PASSWORD required}"
       NEO4J_PLUGINS: "[]"
 
-  # Generates internal TLS CA + Elasticsearch node certificates idempotently into es_certs volume
+  # Generates internal TLS CA + Elasticsearch node certificates idempotently.
+  # Public CA cert (ca.crt) is placed in es_ca_public (NO private keys);
+  # node key+cert are placed in es_node_certs (mounted ONLY by elasticsearch);
+  # ca.key is destroyed immediately after signing and never mounted to Logstash/Kibana.
   elk-certs-init:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.17.4
     container_name: vekalet-elk-certs-init
     user: "0"
     restart: "no"
     volumes:
-      - es_certs:/certs
+      - es_ca_public:/ca-public
+      - es_node_certs:/node-certs
     networks:
       - internal
     command:
@@ -56,11 +60,12 @@ services:
       - -c
       - |
         set -euo pipefail
-        if [ ! -f /certs/ca/ca.crt ] || [ ! -f /certs/elasticsearch/elasticsearch.crt ]; then
-          rm -rf /certs/ca /certs/elasticsearch /certs/*.zip
-          bin/elasticsearch-certutil ca --silent --pem -out /certs/ca.zip
-          unzip -q /certs/ca.zip -d /certs
-          cat <<'EOF' > /tmp/instances.yml
+        if [ ! -f /ca-public/ca/ca.crt ] || [ ! -f /node-certs/elasticsearch/elasticsearch.crt ]; then
+          rm -rf /tmp/ca-work /ca-public/ca /node-certs/elasticsearch
+          mkdir -p /tmp/ca-work /ca-public/ca /node-certs/elasticsearch
+          bin/elasticsearch-certutil ca --silent --pem -out /tmp/ca-work/ca.zip
+          unzip -q /tmp/ca-work/ca.zip -d /tmp/ca-work
+          cat <<'EOF' > /tmp/ca-work/instances.yml
         instances:
           - name: elasticsearch
             dns:
@@ -69,16 +74,21 @@ services:
             ip:
               - 127.0.0.1
         EOF
-          bin/elasticsearch-certutil cert --silent --pem --in /tmp/instances.yml \
-            --ca-cert /certs/ca/ca.crt --ca-key /certs/ca/ca.key -out /certs/certs.zip
-          unzip -q /certs/certs.zip -d /certs
-          rm -f /certs/ca.zip /certs/certs.zip /tmp/instances.yml
-          chown -R 1000:0 /certs
-          chmod 755 /certs /certs/ca /certs/elasticsearch
-          chmod 644 /certs/ca/ca.crt /certs/elasticsearch/elasticsearch.crt
-          chmod 640 /certs/ca/ca.key /certs/elasticsearch/elasticsearch.key
+          bin/elasticsearch-certutil cert --silent --pem --in /tmp/ca-work/instances.yml \
+            --ca-cert /tmp/ca-work/ca/ca.crt --ca-key /tmp/ca-work/ca/ca.key -out /tmp/ca-work/certs.zip
+          unzip -q /tmp/ca-work/certs.zip -d /tmp/ca-work
+          # Copy ONLY public CA certificate to shared CA volume (zero private keys!)
+          cp /tmp/ca-work/ca/ca.crt /ca-public/ca/ca.crt
+          # Copy node cert + key ONLY to Elasticsearch private node-certs volume
+          cp /tmp/ca-work/elasticsearch/elasticsearch.crt /node-certs/elasticsearch/elasticsearch.crt
+          cp /tmp/ca-work/elasticsearch/elasticsearch.key /node-certs/elasticsearch/elasticsearch.key
+          rm -rf /tmp/ca-work
+          chown -R 1000:0 /ca-public /node-certs
+          chmod 755 /ca-public /ca-public/ca /node-certs /node-certs/elasticsearch
+          chmod 644 /ca-public/ca/ca.crt /node-certs/elasticsearch/elasticsearch.crt
+          chmod 600 /node-certs/elasticsearch/elasticsearch.key
         fi
-        echo "[elk-certs-init] TLS certificates ready."
+        echo "[elk-certs-init] TLS certificates ready (ca.key destroyed; only ca.crt shared)."
 
   elasticsearch:
     ports: !reset []
@@ -86,18 +96,19 @@ services:
       - discovery.type=single-node
       - xpack.security.enabled=true
       - xpack.security.http.ssl.enabled=true
-      - xpack.security.http.ssl.certificate=/usr/share/elasticsearch/config/certs/elasticsearch/elasticsearch.crt
-      - xpack.security.http.ssl.key=/usr/share/elasticsearch/config/certs/elasticsearch/elasticsearch.key
+      - xpack.security.http.ssl.certificate=/usr/share/elasticsearch/config/node-certs/elasticsearch/elasticsearch.crt
+      - xpack.security.http.ssl.key=/usr/share/elasticsearch/config/node-certs/elasticsearch/elasticsearch.key
       - xpack.security.http.ssl.certificate_authorities=/usr/share/elasticsearch/config/certs/ca/ca.crt
       - xpack.security.transport.ssl.enabled=true
-      - xpack.security.transport.ssl.certificate=/usr/share/elasticsearch/config/certs/elasticsearch/elasticsearch.crt
-      - xpack.security.transport.ssl.key=/usr/share/elasticsearch/config/certs/elasticsearch/elasticsearch.key
+      - xpack.security.transport.ssl.certificate=/usr/share/elasticsearch/config/node-certs/elasticsearch/elasticsearch.crt
+      - xpack.security.transport.ssl.key=/usr/share/elasticsearch/config/node-certs/elasticsearch/elasticsearch.key
       - xpack.security.transport.ssl.certificate_authorities=/usr/share/elasticsearch/config/certs/ca/ca.crt
       - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?ELASTIC_PASSWORD required}
       - ES_JAVA_OPTS=-Xms1g -Xmx1g
     volumes:
       - es_data:/usr/share/elasticsearch/data
-      - es_certs:/usr/share/elasticsearch/config/certs:ro
+      - es_ca_public:/usr/share/elasticsearch/config/certs:ro
+      - es_node_certs:/usr/share/elasticsearch/config/node-certs:ro
     depends_on:
       elk-certs-init:
         condition: service_completed_successfully
@@ -121,7 +132,7 @@ services:
       CA_CERT_PATH: "/certs/ca/ca.crt"
     volumes:
       - ./scripts/setup-elk-security.py:/app/scripts/setup-elk-security.py:ro
-      - es_certs:/certs:ro
+      - es_ca_public:/certs:ro
     command: ["python3", "/app/scripts/setup-elk-security.py"]
     networks:
       - internal
@@ -140,7 +151,7 @@ services:
       ES_CA_CERT_PATH: "${ES_CA_CERT_PATH:-/usr/share/logstash/config/certs/ca/ca.crt}"
     volumes: !override
       - ./elk/logstash/vekalet-prod.conf:/usr/share/logstash/pipeline/logstash.conf:ro
-      - es_certs:/usr/share/logstash/config/certs:ro
+      - es_ca_public:/usr/share/logstash/config/certs:ro
     depends_on:
       elasticsearch:
         condition: service_healthy
@@ -155,7 +166,7 @@ services:
       ELASTICSEARCH_PASSWORD: "${KIBANA_SYSTEM_PASSWORD:?KIBANA_SYSTEM_PASSWORD required}"
       ELASTICSEARCH_SSL_CERTIFICATEAUTHORITIES: '["/usr/share/kibana/config/certs/ca/ca.crt"]'
     volumes:
-      - es_certs:/usr/share/kibana/config/certs:ro
+      - es_ca_public:/usr/share/kibana/config/certs:ro
     depends_on:
       elasticsearch:
         condition: service_healthy
@@ -179,7 +190,7 @@ services:
     volumes:
       - ./elk:/app/elk:ro
       - ./scripts/setup-kibana.py:/app/scripts/setup-kibana.py:ro
-      - es_certs:/certs:ro
+      - es_ca_public:/certs:ro
     depends_on:
       elasticsearch:
         condition: service_healthy
@@ -246,4 +257,5 @@ networks:
 
 volumes:
   postgres_data:
-  es_certs:
+  es_ca_public:
+  es_node_certs:

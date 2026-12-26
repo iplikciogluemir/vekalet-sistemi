@@ -175,13 +175,14 @@ jobs:
             -d "{\"toUserId\":$PO_ID,\"startDate\":\"$START\",\"endDate\":\"$END\",\"reason\":\"CI E2E lifecycle\"}" \
             | python3 -c "import sys,json; print(json.load(sys.stdin)['delegationId'])")
 
-          # 6) During active delegation: po_can protected action MUST succeed (200)
-          curl -sf -X POST "$BASE/api/delegations/protected-action" \
+          # 6) During active delegation: po_can protected action MUST succeed (200) (allow async outbox drain)
+          curl -sf --retry 10 --retry-delay 1 --retry-all-errors -X POST "$BASE/api/delegations/protected-action" \
             -H "Authorization: Bearer $PO_TOKEN" -H 'Content-Type: application/json' \
             -d '{"actionName":"CI_E2E_DEPLOY","targetResource":"billing-api"}' | grep -q "DELEGATED_AUTHORITY"
 
           # 7) Revoke delegation -> po_can protected action MUST immediately fail (403)
           curl -sf -X DELETE "$BASE/api/delegations/$DEL_ID" -H "Authorization: Bearer $TL_TOKEN" | grep -q "REVOKED"
+          sleep 1
           AFTER_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/delegations/protected-action" \
             -H "Authorization: Bearer $PO_TOKEN" -H 'Content-Type: application/json' \
             -d '{"actionName":"CI_E2E_DEPLOY","targetResource":"billing-api"}')

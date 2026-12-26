@@ -707,8 +707,22 @@ public class DelegationService {
             syncedApproved++;
         }
 
-        // Prune any orphaned, unapproved, or rejected edges that should not exist in Neo4j
-        int prunedDelegations = graphGateway.deleteDelegationsNotIn(validProjectedIds);
+        // Safe orphan pruning (Item E): re-verify every candidate orphan against authoritative DB
+        // right before deletion so concurrently newly approved delegations are NEVER mistakenly pruned!
+        Set<String> graphIds = graphGateway.findAllDelegationIds();
+        Set<String> confirmedOrphans = new java.util.HashSet<>();
+        for (String graphId : graphIds) {
+            if (validProjectedIds.contains(graphId)) {
+                continue;
+            }
+            boolean stillApprovedInDb = delegationJpaRepository.findById(graphId)
+                    .map(d -> "APPROVED".equalsIgnoreCase(d.getApprovalStatus()))
+                    .orElse(false);
+            if (!stillApprovedInDb) {
+                confirmedOrphans.add(graphId);
+            }
+        }
+        int prunedDelegations = graphGateway.deleteDelegationsByIds(confirmedOrphans);
 
         Map<String, Object> report = Map.of(
                 "outboxDrained", outboxDrained,
@@ -752,17 +766,33 @@ public class DelegationService {
         boolean isSameOrgLead = approver.getRole().getName() == RoleName.TEAM_LEAD
                 && approver.getOrganizationId().equals(existing.getOrganizationId());
         boolean isDelegatedDeputyPo = false;
+        boolean onlyDelegatedByRequester = false;
         if (!isAdmin && !isSameOrgLead
                 && approver.getRole().getName() == RoleName.PO
                 && approver.getOrganizationId().equals(existing.getOrganizationId())) {
-            // Real delegated workflow: a PO holding an active verified TEAM_LEAD delegation can act as Deputy TL
+            // Real delegated workflow: a PO holding an active verified TEAM_LEAD delegation can act as Deputy TL,
+            // EXCEPT when their delegated authority comes solely from the requester (two-person SoD rule).
             AuthorityCheckResponse authCheck = checkAuthority(approver.getUsername(), null, nowUtc);
-            isDelegatedDeputyPo = authCheck.hasActiveDelegation();
+            if (authCheck.hasActiveDelegation()) {
+                boolean hasIndependentGrantor = authCheck.activeDelegations().stream()
+                        .anyMatch(d -> !d.fromUserId().equals(existing.getGrantorId()));
+                if (hasIndependentGrantor) {
+                    isDelegatedDeputyPo = true;
+                } else {
+                    onlyDelegatedByRequester = true;
+                }
+            }
+        }
+        if (onlyDelegatedByRequester) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Yetkisini talebi acan kisiden alan vekil, ayni kisinin talebini onaylayamaz veya reddedemez (Separation of Duties)."
+            );
         }
         if (!isAdmin && !isSameOrgLead && !isDelegatedDeputyPo) {
             throw new ResponseStatusException(
                     HttpStatus.FORBIDDEN,
-                    "Vekalet onay/ret yetkisi yalnizca ayni organizasyondaki TEAM_LEAD, aktif vekaletli PO veya ADMIN rolune aittir."
+                    "Vekalet onay/ret yetkisi yalnizca ayni organizasyondaki TEAM_LEAD, bagimsiz vekaletli PO veya ADMIN rolune aittir."
             );
         }
         // Separation of Duties: neither the requester nor the beneficiary may approve/reject the delegation

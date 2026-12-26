@@ -68,8 +68,14 @@ public class BootstrapAdminInitializer implements ApplicationRunner {
             return;
         }
 
-        if (password.length() < 12) {
-            throw new IllegalStateException("Bootstrap ADMIN parolasi en az 12 karakter olmalidir.");
+        String lowerPass = password.toLowerCase(java.util.Locale.ROOT);
+        if (password.length() < 12
+                || lowerPass.contains("change_me")
+                || lowerPass.contains("local-dev")
+                || lowerPass.contains("demo")
+                || lowerPass.contains("password123")) {
+            throw new IllegalStateException(
+                    "Bootstrap ADMIN parolasi en az 12 karakter olmali ve ornek/placeholder ifade (change_me, demo, local-dev) icermemelidir.");
         }
 
         userService.createAccountWithRole(

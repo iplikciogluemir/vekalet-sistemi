@@ -4,6 +4,7 @@ import com.vekalet.delegation.DelegationDtos.AuthorityCheckResponse;
 import com.vekalet.delegation.DelegationDtos.CreateDelegationRequest;
 import com.vekalet.delegation.DelegationDtos.DelegationView;
 import com.vekalet.delegation.DelegationService;
+import com.vekalet.outbox.OutboxService;
 import com.vekalet.user.RoleName;
 import com.vekalet.user.UserEntity;
 import com.vekalet.user.UserService;
@@ -17,6 +18,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
@@ -41,6 +43,9 @@ class Neo4jDelegationIntegrationTest {
     private Neo4jClient neo4jClient;
 
     @Autowired
+    private OutboxService outboxService;
+
+    @Autowired
     private Clock clock;
 
     @Test
@@ -53,6 +58,7 @@ class Neo4jDelegationIntegrationTest {
         UserEntity po = userService.createAccountWithRole(
                 "it_po_" + suffix, "Ayse", "Owner", "po_" + suffix + "@neo4j.test", "StrongPass1!", RoleName.PO
         );
+        outboxService.awaitIdle(Duration.ofSeconds(5));
 
         Long neo4jPoCount = neo4jClient.query("MATCH (p:Person {userId: $id}) RETURN count(p) AS c")
                 .bind(po.getId()).to("id")
@@ -69,6 +75,7 @@ class Neo4jDelegationIntegrationTest {
                 tl.getUsername(),
                 new CreateDelegationRequest(po.getId(), start, end, "CI Neo4j IT")
         );
+        outboxService.awaitIdle(Duration.ofSeconds(5));
 
         // Cakisan ikinci vekalet 409 Conflict ile reddedilmeli
         assertThatThrownBy(() -> delegationService.grantDelegation(
@@ -89,6 +96,7 @@ class Neo4jDelegationIntegrationTest {
         assertThat(exactEndCheck.hasActiveDelegation()).isFalse();
 
         delegationService.revokeDelegation(tl.getUsername(), created.delegationId(), "IT revoke");
+        outboxService.awaitIdle(Duration.ofSeconds(5));
         AuthorityCheckResponse revokedCheck = delegationService.checkAuthority(po.getUsername(), po.getId(), now);
         assertThat(revokedCheck.hasActiveDelegation()).isFalse();
     }

@@ -404,7 +404,7 @@ public class UserService {
     public void changePassword(String username, ChangePasswordRequest request) {
         UserEntity user = findEntityByUsername(username);
         if (!passwordEncoder.matches(request.currentPassword(), user.getPasswordHash())) {
-            throw new BadCredentialsException("Mevcut sifre hatali.");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mevcut sifre hatali.");
         }
         user.changePasswordHash(passwordEncoder.encode(request.newPassword()));
         userRepository.save(user);
@@ -458,10 +458,10 @@ public class UserService {
     }
 
     /**
-     * Creates a password reset token and dispatches the reset link via SMTP.
-     * Rolls back token creation if email delivery fails.
+     * Creates a password reset token in a short committed DB transaction, then dispatches
+     * the reset email asynchronously OUTSIDE any DB transaction (no DB connection held during
+     * SMTP I/O, and uniform HTTP 202 response prevents account enumeration).
      */
-    @Transactional
     public void requestAndEmailPasswordReset(String email) {
         UserEntity user = userRepository.findByEmailIgnoreCase(email.trim()).orElse(null);
         if (user == null || !user.isEnabled()) {
@@ -469,7 +469,7 @@ public class UserService {
         }
         String rawToken = createPasswordResetTokenForEmail(email);
         if (rawToken != null) {
-            emailNotificationService.sendPasswordResetEmail(user.getEmail(), user.getUsername(), rawToken);
+            emailNotificationService.sendPasswordResetEmailAsync(user.getEmail(), user.getUsername(), rawToken);
         }
     }
 
@@ -563,7 +563,7 @@ public class UserService {
         UserEntity user = findEntityByUsername(username);
         if (!passwordEncoder.matches(password, user.getPasswordHash())
                 || !verifyMfaOrRecovery(user, totpCode)) {
-            throw new BadCredentialsException("Parola veya MFA kodu hatali.");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Parola veya MFA kodu hatali.");
         }
         user.disableMfa();
         UserEntity saved = userRepository.save(user);
@@ -783,7 +783,8 @@ public class UserService {
     private void revokeInvalidatedDelegations(UserEntity user, String actorUsername, String reason, boolean forceAll) {
         LocalDateTime nowUtc = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MICROS);
         RoleName currentRole = user.getRole().getName();
-        for (DelegationEntity d : delegationJpaRepository.findActiveInvolvingUser(user.getId())) {
+        // Only revoke active/scheduled delegations whose endDate is still in the future (preserve expired history!)
+        for (DelegationEntity d : delegationJpaRepository.findActiveInvolvingUser(user.getId(), nowUtc)) {
             boolean grantorInvalid = d.getGrantorId().equals(user.getId()) && (forceAll || currentRole != RoleName.TEAM_LEAD);
             boolean delegateInvalid = d.getDelegateId().equals(user.getId()) && (forceAll || currentRole != RoleName.PO);
             if (!grantorInvalid && !delegateInvalid) {

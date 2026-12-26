@@ -183,6 +183,27 @@ public class InMemoryDelegationGraphGateway implements DelegationGraphGateway {
     }
 
     @Override
+    public Set<String> findAllDelegationIds() {
+        checkHealthy();
+        Set<String> ids = new HashSet<>();
+        for (StoredEdge e : edges) {
+            ids.add(e.delegationId());
+        }
+        return ids;
+    }
+
+    @Override
+    public int deleteDelegationsByIds(Set<String> delegationIds) {
+        checkHealthy();
+        if (delegationIds == null || delegationIds.isEmpty()) {
+            return 0;
+        }
+        int before = edges.size();
+        edges.removeIf(e -> delegationIds.contains(e.delegationId()));
+        return before - edges.size();
+    }
+
+    @Override
     public List<DelegationView> findActiveDelegationsForUser(Long userId, LocalDateTime at) {
         checkHealthy();
         // Half-open [startDate, endDate): startDate <= at < endDate

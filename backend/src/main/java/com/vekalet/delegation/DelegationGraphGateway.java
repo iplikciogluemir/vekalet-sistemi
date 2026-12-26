@@ -37,6 +37,10 @@ public interface DelegationGraphGateway {
 
     int deleteDelegationsNotIn(Set<String> validDelegationIds);
 
+    Set<String> findAllDelegationIds();
+
+    int deleteDelegationsByIds(Set<String> delegationIds);
+
     List<DelegationView> findActiveDelegationsForUser(Long userId, LocalDateTime at);
 
     List<List<String>> findActiveAuthorityChains(Long userId, LocalDateTime at);

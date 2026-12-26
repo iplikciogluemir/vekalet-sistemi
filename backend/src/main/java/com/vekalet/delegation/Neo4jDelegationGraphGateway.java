@@ -248,6 +248,35 @@ public class Neo4jDelegationGraphGateway implements DelegationGraphGateway {
     }
 
     @Override
+    public Set<String> findAllDelegationIds() {
+        String cypher = "MATCH ()-[d:DELEGATED_TO]->() RETURN d.delegationId AS id";
+        return new java.util.HashSet<>(neo4jClient.query(cypher)
+                .fetchAs(String.class)
+                .all());
+    }
+
+    @Override
+    @Transactional(transactionManager = "neo4jTransactionManager", propagation = Propagation.REQUIRES_NEW)
+    public int deleteDelegationsByIds(Set<String> delegationIds) {
+        if (delegationIds == null || delegationIds.isEmpty()) {
+            return 0;
+        }
+        String cypher = """
+                MATCH ()-[d:DELEGATED_TO]->()
+                WHERE d.delegationId IN $ids
+                WITH d
+                DELETE d
+                RETURN count(d) AS deletedCount
+                """;
+        return neo4jClient.query(cypher)
+                .bind(List.copyOf(delegationIds)).to("ids")
+                .fetchAs(Long.class)
+                .one()
+                .map(Long::intValue)
+                .orElse(0);
+    }
+
+    @Override
     public List<DelegationView> findActiveDelegationsForUser(Long userId, LocalDateTime at) {
         // Half-open boundary [startDate, endDate): active when startDate <= now < endDate
         String cypher = """

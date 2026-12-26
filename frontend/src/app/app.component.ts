@@ -143,6 +143,8 @@ export class AppComponent implements OnInit {
     if (resetTokenParam) {
       this.resetConfirmForm.token = resetTokenParam;
       this.authTab.set('reset');
+      // Immediately strip resetToken from browser address bar & history (prevents Referer/history leaks)
+      window.history.replaceState({}, document.title, window.location.pathname);
     }
 
     this.api.welcome().subscribe({
@@ -506,7 +508,7 @@ export class AppComponent implements OnInit {
       },
       error: (err) => {
         this.busy.set(false);
-        this.handleApiError(err, 'Şifre değiştirilemedi.');
+        this.handleApiError(err, 'Şifre değiştirilemedi.', false);
       },
     });
   }
@@ -558,7 +560,7 @@ export class AppComponent implements OnInit {
       },
       error: (err) => {
         this.busy.set(false);
-        this.handleApiError(err, 'MFA kapatılamadı.');
+        this.handleApiError(err, 'MFA kapatılamadı.', false);
       },
     });
   }
@@ -685,16 +687,18 @@ export class AppComponent implements OnInit {
     });
   }
 
-  private handleApiError(err: unknown, fallback: string): void {
+  private handleApiError(err: unknown, fallback: string, allowRefresh = true): void {
     const status = (err as { status?: number })?.status;
     if (status === 401) {
-      if (this.refreshToken() && !this.refreshingSession) {
+      if (allowRefresh && this.refreshToken() && !this.refreshingSession) {
         this.tryRefreshSession();
         return;
       }
-      this.clearClientSession();
-      this.showMessage('error', 'Oturumunuzun süresi doldu veya iptal edildi. Lütfen tekrar giriş yapın.');
-      return;
+      if (allowRefresh) {
+        this.clearClientSession();
+        this.showMessage('error', 'Oturumunuzun süresi doldu veya iptal edildi. Lütfen tekrar giriş yapın.');
+        return;
+      }
     }
     this.showMessage('error', this.extractError(err, fallback));
   }
